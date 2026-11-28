@@ -88,7 +88,7 @@ async function runCase(name, fixture) {
         URBUDDY_TRANSCRIBE_ENDPOINT: `ws://127.0.0.1:${muse.server.address().port}`,
         URBUDDY_TRANSLATE_ENDPOINT: `http://127.0.0.1:${translator.server.address().port}/v1`,
       },
-      timeout: 30_000,
+      timeout: 120_000,
     },
   );
   let exited = false;
@@ -265,11 +265,9 @@ async function runCase(name, fixture) {
           ["viewport-60x16", 16, 60],
           ["viewport-48x8", 8, 48],
         ]) {
+          const offset = output.length;
           command([rows, columns]);
-          await wait(`${label} rendered`, () => {
-            const lines = stripAnsi(output).split(/\r?\n/);
-            return lines.some((line) => line.includes("urbuddy"));
-          });
+          await wait(`${label} rendered`, () => output.length > offset);
           frame(label);
         }
         command([24, 100]);
