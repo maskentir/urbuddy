@@ -203,6 +203,34 @@ node dist/bootstrap/main.js --env-file .env transcribe --translate --allow-egres
 Use `--allow-child` for native capture. See [translation contracts](docs/decisions/007-live-language-engine.md)
 and the [authored evaluation corpus](evaluation/language/README.md) for model and test scope.
 
+### Experimental terminal captions
+
+After a build, open the terminal surface on a local WAV in an interactive
+terminal:
+
+```sh
+node dist/bootstrap/main.js --env-file .env --allow-egress transcribe --file sample.wav --translate --interactive
+```
+
+This example sends WAV audio to Muse and finalized text with recent context
+to the configured translation provider. Use provider-backed runs only with
+separate authorization. For synthetic local verification, run
+`node tooling/smoke-terminal.mjs` against the compiled app. The smoke runner
+starts local speech and translation stubs.
+
+Press H to enter history, then use Up and Down to select a caption.
+Use Page Up and Page Down to read the full caption, O to switch between
+translation and original, D for diagnostics, and Esc to return to live
+captions. The interactive terminal stays open for review after source and
+translation work finish. Q stops an active session or exits completed
+review. Ctrl-C cancels. The existing text and JSON modes exit when work
+finishes.
+
+The surface shows committed translations and source partials. History is
+bounded and ephemeral. Coverage and translation failures remain visible.
+Milestone 4 semantic qualification and Milestone 5 human validation remain
+open.
+
 Available profiles: `development`, `simulation`, `evaluation`,
 `personal`, `offline`. Forbidden grants return `CONFIG_INVALID` (exit
 code 3). Validation rejects bad configuration; runtime enforcement
