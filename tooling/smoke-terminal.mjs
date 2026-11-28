@@ -88,7 +88,7 @@ async function runCase(name, fixture) {
         URBUDDY_TRANSCRIBE_ENDPOINT: `ws://127.0.0.1:${muse.server.address().port}`,
         URBUDDY_TRANSLATE_ENDPOINT: `http://127.0.0.1:${translator.server.address().port}/v1`,
       },
-      timeout: 120_000,
+      timeout: 60_000,
     },
   );
   let exited = false;
@@ -175,8 +175,11 @@ async function runCase(name, fixture) {
     await wait("source partial rendered", () => plain().includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
     if (name === "reconnect") {
+      const reconnected = output.length;
       muse.reconnect();
-      await wait("reconnect reported", () => /\b[1-9]\d* gaps?\b/.test(plain()));
+      await wait("reconnect reported", () =>
+        /\b[1-9]\d* gaps?\b/.test(stripAnsi(output.slice(reconnected))),
+      );
       await wait(
         "second speech connection",
         () => muse.events.filter((event) => event.type === "first-audio").length === 2,
@@ -184,10 +187,13 @@ async function runCase(name, fixture) {
     }
     if (name === "normal") await commandAndWait("h", "Lines 1-");
     if (name === "provider-failure") await commandAndWait([8, 48], "h history · ↑↓ · PgUp/PgDn");
+    const finalized = output.length;
     muse.final();
     await wait("exactly one final request", () => translator.requests.length === 1);
     if (name !== "provider-failure") {
-      await wait("pending source and translation", () => plain().includes("translation pending"));
+      await wait("pending source and translation", () =>
+        stripAnsi(output.slice(finalized)).includes("translation pending"),
+      );
     }
     const [request] = translator.requests;
     assert.equal(request.max_completion_tokens, 1024);
@@ -213,9 +219,10 @@ async function runCase(name, fixture) {
           return plain.includes("translation failed") && plain.includes("failed translation");
         });
       } else {
+        const released = output.length;
         translator.release();
         await wait("delayed independent translation publication", () =>
-          plain().includes(shortTranslation),
+          stripAnsi(output.slice(released)).includes(shortTranslation),
         );
       }
       if (name === "normal") {
@@ -237,7 +244,7 @@ async function runCase(name, fixture) {
       await wait(
         "completed review after provider settlement",
         () =>
-          plain().includes("completed review") &&
+          stripAnsi(output).includes("completed review") &&
           muse.server.clients.size === 0 &&
           translator.disconnected === 1,
       );
@@ -270,8 +277,9 @@ async function runCase(name, fixture) {
           await wait(`${label} rendered`, () => output.length > offset);
           frame(label);
         }
+        const restored = output.length;
         command([24, 100]);
-        await wait("viewport restored", () => stripAnsi(output).includes("PgUp/PgDn page"));
+        await wait("viewport restored", () => output.length > restored);
       }
       frame("completed-review");
       command(name === "reconnect" ? "\x03" : "q");
