@@ -63,6 +63,7 @@ export interface CreateAppInput {
   readonly flags?: ConfigFlags;
   readonly ids?: IdGenerator;
   readonly clock?: Clock;
+  readonly logSink?: (line: string) => void;
 }
 
 export function createAppContainer(input: CreateAppInput = {}): AppContainer | { error: AppError } {
@@ -101,6 +102,7 @@ export function createAppContainer(input: CreateAppInput = {}): AppContainer | {
     level: config.logLevel,
     clock,
     context: { sessionId, correlationId },
+    ...(input.logSink === undefined ? {} : { sink: input.logSink }),
   });
   return {
     config,
@@ -233,6 +235,23 @@ export async function runApp(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<ExitCode> {
+  const args = argv.slice(2);
+  const separator = args.indexOf("--");
+  const options = separator === -1 ? args : args.slice(0, separator);
+  const interactive =
+    process.stdin.isTTY === true &&
+    process.stdout.isTTY === true &&
+    options.includes("transcribe") &&
+    options.includes("--interactive");
+  const deferredLogs: string[] = [];
+  let omittedLogs = 0;
+  const logSink = (line: string): void => {
+    if (deferredLogs.length === 128) {
+      deferredLogs.shift();
+      omittedLogs += 1;
+    }
+    deferredLogs.push(line);
+  };
   const work = new AbortController();
   const onSignal = (): void => {
     work.abort();
@@ -247,7 +266,11 @@ export async function runApp(
       return EXIT_CODES.configError;
     }
     const resolvedEnv = operationEnvironment.value;
-    const created = createAppContainer({ env: resolvedEnv, flags });
+    const created = createAppContainer({
+      env: resolvedEnv,
+      flags,
+      ...(interactive ? { logSink } : {}),
+    });
     if (!isAppContainer(created)) {
       process.stderr.write(`${formatError(created.error)}\n`);
       return EXIT_CODES.configError;
@@ -284,5 +307,8 @@ export async function runApp(
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    if (omittedLogs > 0)
+      process.stderr.write(`Omitted ${omittedLogs} deferred operational log records.\n`);
+    for (const line of deferredLogs) process.stderr.write(`${line}\n`);
   }
 }

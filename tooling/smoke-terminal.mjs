@@ -30,7 +30,7 @@ def resize(fd, rows, columns):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 pid, master = pty.fork()
 if pid == 0:
-    resize(1, 24, 100)
+    resize(1, int(os.environ["URBUDDY_PTY_ROWS"]), int(os.environ["URBUDDY_PTY_COLUMNS"]))
     os.execv(sys.argv[1], sys.argv[1:])
 while True:
     ready, _, _ = select.select([master, sys.stdin], [], [])
@@ -61,10 +61,20 @@ sys.exit(os.waitstatus_to_exitcode(status))
 
 async function runCase(name, fixture) {
   const changes = new EventEmitter();
-  const sourceText = name === "normal" || name === "provider-failure" ? mergedSource : shortSource;
+  const walkthrough = name === "walkthrough";
+  const secondSource = "Call the warehouse before the second gate closes.";
+  const secondTranslation = "Telepon gudang sebelum gerbang kedua ditutup.";
+  const sourceText =
+    name === "normal" || name === "provider-failure" || walkthrough ? mergedSource : shortSource;
   const translatedText = name === "normal" ? mergedTranslation : shortTranslation;
   const muse = startMuse(changes, sourceText);
-  const translator = startTranslation(changes, name === "provider-failure", translatedText);
+  const translator = startTranslation(
+    changes,
+    name === "provider-failure",
+    walkthrough
+      ? (source) => (source === secondSource ? secondTranslation : mergedTranslation)
+      : translatedText,
+  );
   await Promise.all([muse.listening, translator.listening]);
   const child = spawn(
     "python3",
@@ -85,6 +95,8 @@ async function runCase(name, fixture) {
         PATH: process.env.PATH,
         TERM: "xterm-256color",
         FORCE_COLOR: "1",
+        URBUDDY_PTY_ROWS: walkthrough ? "8" : "24",
+        URBUDDY_PTY_COLUMNS: walkthrough ? "48" : "100",
         URBUDDY_TRANSCRIBE_ENDPOINT: `ws://127.0.0.1:${muse.server.address().port}`,
         URBUDDY_TRANSLATE_ENDPOINT: `http://127.0.0.1:${translator.server.address().port}/v1`,
       },
@@ -122,6 +134,11 @@ async function runCase(name, fixture) {
   };
   const frame = (stage) => writeFileSync(join(evidenceRoot, `${name}-${stage}.ansi`), output);
   const plain = () => stripAnsi(output);
+  const latestFrame = (offset = 0) => {
+    const end = output.lastIndexOf("\x1b[?2026l");
+    const start = output.lastIndexOf("\x1b[?2026h", end);
+    return start < offset || end < 0 ? "" : stripAnsi(output.slice(start, end));
+  };
   const commandAndWait = async (data, required) => {
     const offset = output.length;
     command(data);
@@ -131,8 +148,8 @@ async function runCase(name, fixture) {
     const offset = output.length;
     command(data);
     await wait(`gone ${gone}`, () => {
-      if (output.length <= offset) return false;
-      return !stripAnsi(output.slice(offset)).includes(gone);
+      const frame = latestFrame(offset);
+      return frame.length > 0 && !frame.includes(gone);
     });
   };
   const page = () => {
@@ -174,6 +191,58 @@ async function runCase(name, fixture) {
   try {
     await wait("source partial rendered", () => plain().includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
+    if (walkthrough) {
+      await commandAndWait("d", "source gaps");
+      const longPartial = "Latest long partial " + mergedSource.repeat(2);
+      const longAt = output.length;
+      muse.partial(longPartial);
+      await wait("long partial rendered", () =>
+        latestFrame(longAt).includes("Latest long partial"),
+      );
+      frame("48x8");
+      const narrow = latestFrame();
+      await commandAndWait([24, 100], "D diagnostics");
+      await commandAndWaitGone("d", "source gaps");
+      muse.final();
+      await wait("first walkthrough request", () => translator.requests.length === 1);
+      translator.release();
+      await wait("first walkthrough translation", () =>
+        plain().includes("Tahan peti sembilan belas"),
+      );
+      muse.turn(2, secondSource, "Call the warehouse", 1400);
+      await wait("second walkthrough request", () => translator.requests.length === 2);
+      translator.release();
+      await wait("source input ended", () =>
+        muse.events.some((event) => event.type === "input-ended"),
+      );
+      muse.complete();
+      await wait(
+        "walkthrough review",
+        () => latestFrame().includes("completed review") && translator.disconnected === 2,
+      );
+      frame("100x24");
+      const latest = latestFrame();
+      assert(latest.includes("Tahan peti sembilan belas") && latest.includes(secondTranslation));
+      assert(
+        narrow.includes("source gaps") &&
+          narrow.includes("h history") &&
+          narrow.includes("Esc · q"),
+        "long current speech and diagnostics must leave the controls visible",
+      );
+      const preflight = output.slice(0, output.indexOf(partialText));
+      assert.match(
+        stripAnsi(preflight).replace(/\s+/g, " "),
+        /local OpenAI test endpoint.*auto → id.*gpt-6\.1-terra/,
+      );
+      assert(!output.includes('"msg":"app started"'), "operational log reached an active surface");
+      command("q");
+      assert.deepEqual(await close, [0, null]);
+      assert(
+        output.includes('"msg":"app started"'),
+        "the configured startup log should be delivered after teardown",
+      );
+      return { name, checked, status: child.exitCode, sourceEvents: muse.events };
+    }
     if (name === "reconnect") {
       const reconnected = output.length;
       muse.reconnect();
@@ -216,7 +285,7 @@ async function runCase(name, fixture) {
         await wait("failure with source visible", () => plain().includes("translation failed"));
         await wait("failure indicator and session counter visible", () => {
           const plain = stripAnsi(output);
-          return plain.includes("translation failed") && plain.includes("failed translation");
+          return /translation failed: provider-failed/i.test(plain) && /\b1 failed\b/.test(plain);
         });
       } else {
         const released = output.length;
@@ -307,7 +376,8 @@ async function runCase(name, fixture) {
 const fixture = makeWavFixture(evidenceRoot);
 assert.equal(fixture.pcmSha256, "f2a7976c8cf240b27df7b8201ae31040a67b319479d25073c83c8d786f1e3a28");
 const results = [];
-for (const name of ["normal", "provider-failure", "q", "ctrl-c", "reconnect"]) {
+const cases = ["walkthrough", "normal", "provider-failure", "q", "ctrl-c", "reconnect"];
+for (const name of cases) {
   results.push(await runCase(name, fixture));
 }
 writeFileSync(join(evidenceRoot, "manifest.json"), `${JSON.stringify({ results }, null, 2)}\n`);

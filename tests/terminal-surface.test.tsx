@@ -203,7 +203,11 @@ describe("production terminal surface", () => {
         makeSnapshot([row("one", "Ready", { state: "committed", text: "Siap", uncertain: false })]),
         {
           notices: [
-            "Disclosure: finalized speech text and context go to local OpenAI test endpoint. Not stored.",
+            {
+              full: "Disclosure: finalized speech text and context go to local OpenAI test endpoint. Not stored.",
+              compact:
+                "Disclosure: finalized speech text and context go to local OpenAI test endpoint. Not stored.",
+            },
           ],
         },
       ),
@@ -247,6 +251,44 @@ describe("production terminal surface", () => {
     );
     const output = view.lines.join("\n");
     expect(output).toContain("Still speaking …");
+  });
+
+  test("reserves controls for long partials, notices, degradation and open diagnostics at 48 × 8", () => {
+    const output = render(
+      makeState(
+        makeSnapshot(
+          [
+            row("failed", "Failed source", { state: "failed", reason: LONG_SOURCE }),
+            row("uncertain", "Early source", {
+              state: "committed",
+              text: LONG_TRANSLATION,
+              uncertain: true,
+            }),
+            row(
+              "speaking",
+              "Latest partial " + LONG_SOURCE.repeat(6),
+              { state: "unavailable" },
+              false,
+            ),
+          ],
+          { gaps: 2, dropped: 3, lastGap: LONG_SOURCE, detail: LONG_TRANSLATION },
+        ),
+        {
+          diagnostics: true,
+          notices: [
+            { full: LONG_SOURCE, compact: "Speech disclosure" },
+            { full: LONG_TRANSLATION, compact: "Translation disclosure" },
+          ],
+        },
+      ),
+      { columns: 48, rows: 8, lines: [] },
+    ).lines.join("\n");
+    expect(output).toContain("live · listening");
+    expect(output).toContain("Latest partial");
+    expect(output).toContain("1 failed");
+    expect(output).toContain("1 uncertain");
+    expect(output).toContain("h history");
+    expect(output).toMatch(/Esc · q\s*$/);
   });
 
   test("shows the full selected caption with pagination at every viewport", () => {

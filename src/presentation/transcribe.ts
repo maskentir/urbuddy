@@ -27,7 +27,7 @@ import { stripFormatting } from "@platform/output";
 import { err, ok, type Result } from "neverthrow";
 
 import type { CliOutput } from "./output.js";
-import type { TerminalHandle, TerminalState } from "./terminal.js";
+import type { Disclosure, TerminalHandle, TerminalState } from "./terminal.js";
 
 export interface TranscribeInput {
   readonly file?: string;
@@ -164,7 +164,7 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
     const translationSignal = AbortSignal.any([signal, translationController.signal]);
     const captions =
       input.interactive === true ? new CaptionHistory(translationConfig.enabled) : undefined;
-    const notices: string[] = [];
+    const notices: Disclosure[] = [];
     let terminal: TerminalHandle | undefined;
     const refresh = (): void => {
       if (captions !== undefined) terminal?.update(captions.snapshot());
@@ -223,11 +223,12 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
         const recipient = deps.translationLoopbackEndpoint
           ? "local OpenAI test endpoint"
           : "OpenAI (api.openai.com)";
-        notices.push(
-          stripFormatting(
-            `Disclosure: finalized speech text and context go to ${recipient}. Not stored.`,
+        notices.push({
+          full: stripFormatting(
+            `disclosure: finalized transcript text and recent context will be sent to ${recipient} for ${translationConfig.sourceLanguage} → ${translationConfig.targetLanguage} translation (${created.value.modelId}). Urbuddy does not store this translation.`,
           ),
-        );
+          compact: `Disclosure: finalized speech text and context go to ${recipient}. Not stored.`,
+        });
         scheduler = new TranslationScheduler({
           provider: boundTranslationProvider(created.value),
           languages: translationConfig,
@@ -256,11 +257,17 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
         return await fail(appError("CANCELLED", "transcription cancelled"));
       }
       if (input.file === undefined) {
-        notices.push(
-          stripFormatting(
-            "Disclosure: system-wide macOS audio is sent to Meta Muse. No audio is stored.",
+        notices.push({
+          full: stripFormatting(
+            "disclosure: system-wide macOS audio will be sent to the selected cloud speech provider (Meta Muse). No audio is stored by urbuddy.",
           ),
-        );
+          compact: stripFormatting("Disclosure · audio is not stored"),
+        });
+      }
+      if (signal.aborted) return await fail(appError("CANCELLED", "transcription cancelled"));
+      for (const notice of notices) {
+        if (captions === undefined) await input.output.errLine(notice.full);
+        else await input.output.out(notice.full);
       }
       if (signal.aborted) return await fail(appError("CANCELLED", "transcription cancelled"));
       if (captions !== undefined) {
@@ -286,10 +293,6 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
           },
           () => stop.abort(),
         );
-      } else {
-        for (const notice of notices) {
-          await input.output.errLine(notice);
-        }
       }
       let source: CaptureSource;
       if (input.file !== undefined) {

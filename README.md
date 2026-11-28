@@ -220,10 +220,13 @@ starts local speech and translation stubs.
 
 The surface renders a centred reading column of at most 96 columns. The
 header carries the brand, the configured language pair, and the session
-state. The conversation holds the settled captions, the current speech holds
-the caption in flight, and the last line carries the controls. Long
-captions wrap instead of running off the screen, and the session state
-reads starting, listening, finishing, completed review, stopped, or failed.
+state. The conversation shows the latest captions and speech in progress,
+and the last line carries the controls. In a short viewport, live captions
+can show a preview. History pages through the complete retained text.
+
+The CLI displays the full disclosure before sending audio or transcript
+text. During an interactive session, routine logs are deferred until the
+terminal closes.
 
 Press H to enter history, then use Up and Down to select a caption. Use
 Page Up and Page Down to page through the full caption, O to switch between
