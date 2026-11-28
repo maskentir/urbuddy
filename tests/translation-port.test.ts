@@ -369,11 +369,19 @@ describe("transcribe port with translation", () => {
 it("projects a capture gap and restarts translation context at the discontinuity", async () => {
   const firstCaption = Promise.withResolvers<void>();
   const gapVisible = Promise.withResolvers<void>();
+  const reviewing = Promise.withResolvers<() => void>();
+  let sourceDisposed = false;
+  let speechTerminated = false;
+  let terminalClosed = false;
   const snapshots: CaptionSnapshot[] = [];
   const contexts: string[][] = [];
   const source = wavSource();
   const indexedSource: CaptureSource = {
     ...source,
+    dispose: async () => {
+      sourceDisposed = true;
+      return ok(undefined);
+    },
     async *items(): AsyncIterable<SourceItem> {
       yield { type: "format", seq: 0, format: { sampleRate: 24_000, channels: 1 } };
       yield { type: "audio", chunk: { seq: 1, startSample: 0, samples: new Float32Array(480) } };
@@ -397,6 +405,10 @@ it("projects a capture gap and restarts translation context at the discontinuity
         openSession: async () =>
           ok({
             ...scriptedSession([]),
+            terminate: async () => {
+              speechTerminated = true;
+              return ok(undefined);
+            },
             async *events(): AsyncIterable<SpeechProviderEvent> {
               yield {
                 type: "completed",
@@ -425,17 +437,20 @@ it("projects a capture gap and restarts translation context at the discontinuity
           return ok({ text: "Terjemahan contoh." });
         },
       }),
-    openTerminal: () => ({
+    openTerminal: (_initial, stop) => ({
       update: (snapshot) => {
         snapshots.push(snapshot);
         if (snapshot.rows.length > 0) firstCaption.resolve();
         if (snapshot.gaps > 0) gapVisible.resolve();
+        if (snapshot.status === "completed") reviewing.resolve(stop);
       },
-      close: async () => undefined,
+      close: async () => {
+        terminalClosed = true;
+      },
     }),
   });
 
-  const outcome = await port({
+  const pending = port({
     file: "synthetic.wav",
     mode: "endpointing",
     keywords: [],
@@ -445,7 +460,17 @@ it("projects a capture gap and restarts translation context at the discontinuity
     signal: new AbortController().signal,
     output: { out: () => undefined, errLine: () => undefined },
   });
-  expect(outcome.isOk()).toBe(true);
+  const stopReview = await reviewing.promise;
+  try {
+    expect(sourceDisposed).toBe(true);
+    expect(speechTerminated).toBe(true);
+    expect(contexts).toHaveLength(2);
+    expect(terminalClosed).toBe(false);
+  } finally {
+    stopReview();
+  }
+  expect((await pending).isOk()).toBe(true);
+  expect(terminalClosed).toBe(true);
   expect(contexts).toEqual([[], []]);
   expect(snapshots.at(-1)).toMatchObject({
     gaps: 1,

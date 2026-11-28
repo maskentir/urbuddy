@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import stripAnsi from "strip-ansi";
 import { WebSocketServer } from "ws";
 
 const cli = fileURLToPath(new URL("../dist/bootstrap/main.js", import.meta.url));
@@ -15,9 +16,29 @@ const evidenceRoot =
   process.env.URBUDDY_TERMINAL_EVIDENCE ?? mkdtempSync(join(tmpdir(), "urbuddy-terminal-"));
 mkdirSync(evidenceRoot, { recursive: true });
 
-const sourceText = "Hold crate nineteen at the second gate.";
-const translatedText = "Tahan peti sembilan belas di gerbang kedua.";
+const shortSource = "Hold crate nineteen at the second gate.";
+const shortTranslation = "Tahan peti sembilan belas di gerbang kedua.";
 const partialText = "Hold crate nineteen";
+const mergedSource = [
+  shortSource,
+  "María will count 19 sealed crates before 08:30, and I will verify her totals.",
+  "If the inspector signs the form, move only the blue crates to bay four.",
+  "If the scale reports more than 24 kilograms, leave that crate on the pallet.",
+  "The driver agreed to wait until the green flag is visible from the south gate.",
+  "Record each discrepancy, including any seal marked café or Ω, in the paper ledger.",
+  "Do not reopen the quarantine lane after the inspector leaves.",
+  "The final commitment is to hold the shipment unless both signatures are present.",
+].join(" ");
+const mergedTranslation = [
+  shortTranslation,
+  "María akan menghitung 19 peti tersegel sebelum pukul 08:30, dan saya akan memeriksa jumlahnya.",
+  "Jika pemeriksa menandatangani formulir, pindahkan hanya peti biru ke ruang empat.",
+  "Jika timbangan menunjukkan lebih dari 24 kilogram, biarkan peti itu di atas palet.",
+  "Pengemudi setuju menunggu hingga bendera hijau terlihat dari gerbang selatan.",
+  "Catat setiap selisih, termasuk segel bertanda café atau Ω, di buku catatan.",
+  "Jangan buka kembali jalur karantina setelah pemeriksa pergi.",
+  "Komitmen terakhir adalah menahan kiriman kecuali kedua tanda tangan tersedia.",
+].join(" ");
 
 function makeWavFixture() {
   const sampleRate = 24_000;
@@ -50,7 +71,7 @@ function makeWavFixture() {
   return { path, pcmSha256: createHash("sha256").update(pcm).digest("hex") };
 }
 
-function startMuse(changes) {
+function startMuse(changes, sourceText) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   const events = [];
   let socket;
@@ -112,7 +133,7 @@ function startMuse(changes) {
   };
 }
 
-function startTranslation(changes, fail) {
+function startTranslation(changes, fail, translatedText) {
   const requests = [];
   let disconnected = 0;
   let pending;
@@ -202,8 +223,10 @@ sys.exit(os.waitstatus_to_exitcode(status))
 
 async function runCase(name, fixture) {
   const changes = new EventEmitter();
-  const muse = startMuse(changes);
-  const translator = startTranslation(changes, name === "provider-failure");
+  const sourceText = name === "normal" || name === "provider-failure" ? mergedSource : shortSource;
+  const translatedText = name === "normal" ? mergedTranslation : shortTranslation;
+  const muse = startMuse(changes, sourceText);
+  const translator = startTranslation(changes, name === "provider-failure", translatedText);
   await Promise.all([muse.listening, translator.listening]);
   const child = spawn(
     "python3",
@@ -265,6 +288,40 @@ async function runCase(name, fixture) {
     command(data);
     await wait(required, () => output.slice(offset).includes(required));
   };
+  const page = () => {
+    const lastTitle = output.lastIndexOf("urbuddy · History");
+    if (lastTitle === -1) return;
+    const lines = stripAnsi(output.slice(lastTitle)).split(/\r?\n/);
+    const end = lines.findIndex((line) => /^Lines \d+-\d+\/\d+$/.test(line));
+    if (end < 0) return;
+    const [first, last, total] = lines[end].match(/\d+/g).map(Number);
+    const text = lines.slice(3, end).filter((line) => line.length > 0);
+    if (text.length === last - first + 1) return { first, last, total, text };
+  };
+  const inspect = async (label, expected) => {
+    const seen = new Map();
+    let last = 0;
+    do {
+      await wait(`complete ${label} lines after ${last}`, () => {
+        const current = page();
+        return current !== undefined && current.last > last;
+      });
+      const current = page();
+      for (const [index, line] of current.text.entries()) seen.set(current.first + index, line);
+      last = current.last;
+      if (last === current.total) {
+        assert.equal(seen.size, current.total);
+        break;
+      }
+      command("\x1b[6~");
+    } while (true);
+    const reconstructed = [...seen]
+      .sort(([left], [right]) => left - right)
+      .map(([, line]) => line)
+      .join(" ");
+    assert.equal(reconstructed.replace(/\s+/g, " ").trim(), expected);
+    frame(label);
+  };
   try {
     await wait("source partial rendered", () => output.includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
@@ -277,12 +334,11 @@ async function runCase(name, fixture) {
       );
     }
     if (name === "normal") await commandAndWait("h", "urbuddy · History");
+    if (name === "provider-failure") await commandAndWait([8, 48], "h history · Esc live · q stop");
     muse.final();
     await wait("exactly one final request", () => translator.requests.length === 1);
     if (name !== "provider-failure") {
-      await wait("pending source and translation", () =>
-        output.includes(`${sourceText} · translation pending`),
-      );
+      await wait("pending source and translation", () => output.includes("translation pending"));
     }
     const [request] = translator.requests;
     assert.equal(request.max_completion_tokens, 1024);
@@ -297,34 +353,19 @@ async function runCase(name, fixture) {
     } else {
       if (name === "provider-failure") {
         await wait("failure with source visible", () =>
-          output.includes(`${sourceText} · translation failed`),
+          output.includes("translation failed · Hold crate"),
         );
       } else {
         translator.release();
         await wait("delayed independent translation publication", () =>
-          output.includes(translatedText),
+          output.includes(shortTranslation),
         );
       }
       if (name === "normal") {
-        const history = output.lastIndexOf("urbuddy · History");
         assert(
-          history > output.lastIndexOf("urbuddy · Live"),
+          output.lastIndexOf("urbuddy · History") > output.lastIndexOf("urbuddy · Live"),
           "translation should preserve history mode",
         );
-        assert(
-          output.slice(history).includes(`› ${translatedText}`),
-          "translation should preserve the selected utterance",
-        );
-        frame("history");
-        await commandAndWait("o", `original: ${sourceText}`);
-        frame("original");
-        await commandAndWait("d", "history rows expired");
-        await commandAndWait("\x1b", "urbuddy · Live");
-        await commandAndWait("o", translatedText);
-        await commandAndWait([8, 48], "h history · Esc live · q stop");
-        frame("narrow");
-        await commandAndWait([24, 100], "↑↓/h history");
-        frame("live");
       }
       await wait("paced WAV stream finished", () =>
         muse.events.some((event) => event.type === "input-ended"),
@@ -336,9 +377,34 @@ async function runCase(name, fixture) {
         assert(ended.ms - first.ms >= 1_500, "source should stream at normal speed");
       }
       muse.complete();
-      await wait("normal session completion", () => output.includes("completed"));
+      await wait(
+        "completed review after provider settlement",
+        () =>
+          output.includes("completed review") &&
+          muse.server.clients.size === 0 &&
+          translator.disconnected === 1,
+      );
+      assert(!exited);
+      if (name === "normal") {
+        await inspect("review-translation-wide", translatedText);
+        await commandAndWait("o", "original");
+        await inspect("review-original-wide", sourceText);
+        await commandAndWait("d", "history rows expired");
+        frame("review-diagnostics");
+        await commandAndWait("d", "PgUp/PgDn scroll");
+        await commandAndWait("\x1b", "urbuddy · Live");
+        await commandAndWait([8, 48], "h history · Esc live · q exit");
+        await commandAndWait("h", "urbuddy · History");
+        await inspect("review-original-narrow", sourceText);
+        await commandAndWait("o", "translation");
+        await inspect("review-translation-narrow", translatedText);
+      } else {
+        await commandAndWait("h", "urbuddy · History");
+      }
+      frame("completed-review");
+      command(name === "reconnect" ? "\x03" : "q");
     }
-    assert.deepEqual(await close, [name === "ctrl-c" ? 130 : 0, null]);
+    assert.deepEqual(await close, [name === "ctrl-c" || name === "reconnect" ? 130 : 0, null]);
     if (name === "q" || name === "ctrl-c") assert(!output.includes(translatedText));
     assert.equal(translator.requests.length, 1);
     assert.equal(translator.disconnected, 1);

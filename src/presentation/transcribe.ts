@@ -372,6 +372,14 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
             : `Final: ${outcome.value.finals} · Parsial: ${outcome.value.partials}`;
         captions.setStatus("completed", detail);
         refresh();
+        if (!signal.aborted) {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        }
+        if (!stopped || input.signal.aborted) {
+          return err(appError("CANCELLED", "review cancelled"));
+        }
       } else if (translation !== undefined) {
         if (input.json) {
           await input.output.out(JSON.stringify({ type: "translation-complete", ...translation }));

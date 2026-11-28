@@ -44,10 +44,10 @@ describe("production terminal surface", () => {
     );
     expect(output).toContain("Siap");
     expect(output).toContain("Processing …");
-    expect(output).toContain("Failed source · translation failed");
-    expect(output).toContain("Old source · translation superseded");
-    expect(output).toContain("Untranslated source · translation unavailable");
-    expect(output).toContain("Mungkin · coverage uncertain · provisional");
+    expect(output).toContain("translation failed · Failed source");
+    expect(output).toContain("translation superseded · Old source");
+    expect(output).toContain("translation unavailable · Untranslated source");
+    expect(output).toContain("provisional · coverage uncertain · Mungkin");
     expect(output).not.toContain("Ready");
   });
 
@@ -74,6 +74,60 @@ describe("production terminal surface", () => {
     expect(output).toContain("history item expired");
   });
 
+  test("wraps selected text rather than shortening it to a compact row", () => {
+    const source =
+      "Do not release the shipment unless the inspector signs. ".repeat(4) +
+      "Hold 19 crates at gate Ω.";
+    const translation =
+      "Jangan lepaskan kiriman kecuali pemeriksa sudah menandatangani. ".repeat(4) +
+      "Tahan 19 peti di gerbang Ω.";
+    const snapshot = makeSnapshot([
+      row("selected", source, { state: "committed", text: translation, uncertain: true }),
+    ]);
+    for (const [original, tail] of [
+      [true, "Hold 19 crates at gate Ω."],
+      [false, "Tahan 19 peti di gerbang Ω."],
+    ] as const) {
+      const output = renderToString(
+        <TerminalSurface
+          state={makeState(snapshot, { selectedId: "selected", original })}
+          onAction={vi.fn()}
+        />,
+        { columns: 40 },
+      );
+      expect(output.replace(/\s+/g, " ")).toContain(tail);
+      expect(output).toContain("coverage uncertain");
+    }
+  });
+
+  test("keeps translation status visible ahead of long captions in a narrow terminal", () => {
+    const long = "Long source text. ".repeat(20);
+    const output = renderToString(
+      <TerminalSurface
+        state={makeState(
+          makeSnapshot([
+            row("pending", long, { state: "pending" }),
+            row("failed", long, { state: "failed", reason: "provider-failed" }),
+            row("unavailable", long, { state: "unavailable" }),
+            row("superseded", long, { state: "superseded" }),
+            row("uncertain", long, { state: "committed", text: long, uncertain: true }),
+          ]),
+        )}
+        onAction={vi.fn()}
+      />,
+      { columns: 32 },
+    );
+    for (const status of [
+      "translation pending",
+      "translation failed",
+      "translation unavailable",
+      "translation superseded",
+      "coverage uncertain",
+    ]) {
+      expect(output).toContain(status);
+    }
+  });
+
   test("uses a selected history window instead of the live tail", () => {
     const rows = Array.from({ length: 80 }, (_, index) =>
       row(`${index}`, `Source ${index}`, { state: "pending" }),
@@ -84,7 +138,7 @@ describe("production terminal surface", () => {
         onAction={vi.fn()}
       />,
     );
-    expect(output).toContain("› Source 10 · translation pending");
+    expect(output).toContain("Source 10");
     expect(output).not.toContain("Source 79");
   });
 });

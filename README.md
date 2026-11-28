@@ -218,10 +218,13 @@ separate authorization. For synthetic local verification, run
 `node tooling/smoke-terminal.mjs` against the compiled app. The smoke runner
 starts local speech and translation stubs.
 
-Use Up and Down to inspect retained history, O to inspect the original, D
-for diagnostics, and Esc to return to live captions. Q stops the session and
-Ctrl-C cancels it. With `--interactive` omitted, the original text and JSON
-output modes remain available.
+Press H to enter history, then use Up and Down to select a caption.
+Use Page Up and Page Down to read the full caption, O to switch between
+translation and original, D for diagnostics, and Esc to return to live
+captions. The interactive terminal stays open for review after source and
+translation work finish. Q stops an active session or exits completed
+review. Ctrl-C cancels. The existing text and JSON modes exit when work
+finishes.
 
 The surface shows committed translations and source partials. History is
 bounded and ephemeral. Coverage and translation failures remain visible.
