@@ -130,7 +130,10 @@ async function runCase(name, fixture) {
   const commandAndWaitGone = async (data, gone) => {
     const offset = output.length;
     command(data);
-    await wait(`gone ${gone}`, () => !stripAnsi(output.slice(offset)).includes(gone));
+    await wait(`gone ${gone}`, () => {
+      if (output.length <= offset) return false;
+      return !stripAnsi(output.slice(offset)).includes(gone);
+    });
   };
   const page = () => {
     const lastTitle = output.lastIndexOf("urbuddy");
