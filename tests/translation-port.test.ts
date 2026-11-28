@@ -7,6 +7,7 @@ import type {
   SpeechSession,
 } from "@modules/perception/speech";
 import type { CaptionSnapshot } from "@modules/session/captions";
+import type { TerminalState } from "@presentation/terminal";
 import { createTranscribePort } from "@presentation/transcribe";
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it } from "vitest";
@@ -155,9 +156,9 @@ describe("transcribe port with translation", () => {
       ),
     ).toBe(true);
     expect(lines.some((line) => line.includes("translation complete: committed=1/1"))).toBe(true);
-    expect(
-      errLines.some((line) => line.includes("transcript text and recent context will be sent")),
-    ).toBe(true);
+    expect(errLines.some((line) => line.includes("finalized speech text and context go to"))).toBe(
+      true,
+    );
     if (outcome.isOk() && outcome.value.translation !== undefined) {
       expect(outcome.value.translation.committed).toBe(1);
       expect(outcome.value.translation.failed).toBe(false);
@@ -374,6 +375,7 @@ it("projects a capture gap and restarts translation context at the discontinuity
   let speechTerminated = false;
   let terminalClosed = false;
   const snapshots: CaptionSnapshot[] = [];
+  let initialState: TerminalState | undefined;
   const contexts: string[][] = [];
   const source = wavSource();
   const indexedSource: CaptureSource = {
@@ -437,17 +439,20 @@ it("projects a capture gap and restarts translation context at the discontinuity
           return ok({ text: "Terjemahan contoh." });
         },
       }),
-    openTerminal: (_initial, stop) => ({
-      update: (snapshot) => {
-        snapshots.push(snapshot);
-        if (snapshot.rows.length > 0) firstCaption.resolve();
-        if (snapshot.gaps > 0) gapVisible.resolve();
-        if (snapshot.status === "completed") reviewing.resolve(stop);
-      },
-      close: async () => {
-        terminalClosed = true;
-      },
-    }),
+    openTerminal: (initial, stop) => {
+      initialState = initial;
+      return {
+        update: (snapshot) => {
+          snapshots.push(snapshot);
+          if (snapshot.rows.length > 0) firstCaption.resolve();
+          if (snapshot.gaps > 0) gapVisible.resolve();
+          if (snapshot.status === "completed") reviewing.resolve(stop);
+        },
+        close: async () => {
+          terminalClosed = true;
+        },
+      };
+    },
   });
 
   const pending = port({
@@ -462,6 +467,8 @@ it("projects a capture gap and restarts translation context at the discontinuity
   });
   const stopReview = await reviewing.promise;
   try {
+    expect(initialState?.notices.join(" ")).toContain("finalized speech text and context go to");
+    expect(initialState?.translation).toEqual({ source: "auto", target: "id" });
     expect(sourceDisposed).toBe(true);
     expect(speechTerminated).toBe(true);
     expect(contexts).toHaveLength(2);

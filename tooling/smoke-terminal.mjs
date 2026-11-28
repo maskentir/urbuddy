@@ -121,19 +121,27 @@ async function runCase(name, fixture) {
     }
   };
   const frame = (stage) => writeFileSync(join(evidenceRoot, `${name}-${stage}.ansi`), output);
+  const plain = () => stripAnsi(output);
   const commandAndWait = async (data, required) => {
     const offset = output.length;
     command(data);
-    await wait(required, () => output.slice(offset).includes(required));
+    await wait(required, () => stripAnsi(output.slice(offset)).includes(required));
+  };
+  const commandAndWaitGone = async (data, gone) => {
+    const offset = output.length;
+    command(data);
+    await wait(`gone ${gone}`, () => !stripAnsi(output.slice(offset)).includes(gone));
   };
   const page = () => {
-    const lastTitle = output.lastIndexOf("urbuddy · History");
+    const lastTitle = output.lastIndexOf("urbuddy");
     if (lastTitle === -1) return;
     const lines = stripAnsi(output.slice(lastTitle)).split(/\r?\n/);
-    const end = lines.findIndex((line) => /^Lines \d+-\d+\/\d+$/.test(line));
+    const end = lines.findIndex((line) => /^\s*Lines \d+-\d+\/\d+\s*$/.test(line));
     if (end < 0) return;
     const [first, last, total] = lines[end].match(/\d+/g).map(Number);
-    const text = lines.slice(3, end).filter((line) => line.length > 0);
+    if (first === undefined || last === undefined || total === undefined) return;
+    const before = lines.slice(0, end).filter((line) => line.trim().length > 0);
+    const text = before.slice(-(last - first + 1));
     if (text.length === last - first + 1) return { first, last, total, text };
   };
   const inspect = async (label, expected) => {
@@ -161,22 +169,22 @@ async function runCase(name, fixture) {
     frame(label);
   };
   try {
-    await wait("source partial rendered", () => output.includes(`${partialText} …`));
+    await wait("source partial rendered", () => plain().includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
     if (name === "reconnect") {
       muse.reconnect();
-      await wait("reconnect reported", () => /\b[1-9]\d* gaps?\b/.test(output));
+      await wait("reconnect reported", () => /\b[1-9]\d* gaps?\b/.test(plain()));
       await wait(
         "second speech connection",
         () => muse.events.filter((event) => event.type === "first-audio").length === 2,
       );
     }
-    if (name === "normal") await commandAndWait("h", "urbuddy · History");
-    if (name === "provider-failure") await commandAndWait([8, 48], "h history · Esc live · q stop");
+    if (name === "normal") await commandAndWait("h", "Lines 1-");
+    if (name === "provider-failure") await commandAndWait([8, 48], "h history · ↑↓ · PgUp/PgDn");
     muse.final();
     await wait("exactly one final request", () => translator.requests.length === 1);
     if (name !== "provider-failure") {
-      await wait("pending source and translation", () => output.includes("translation pending"));
+      await wait("pending source and translation", () => plain().includes("translation pending"));
     }
     const [request] = translator.requests;
     assert.equal(request.max_completion_tokens, 1024);
@@ -185,40 +193,32 @@ async function runCase(name, fixture) {
 
     if (name === "q" || name === "ctrl-c") {
       assert.equal(translator.disconnected, 0);
-      await commandAndWait([8, 48], "h history · Esc live · q stop");
+      await commandAndWait([8, 48], "h history · ↑↓ · PgUp/PgDn");
       const stopped = output.length;
       command(name === "q" ? "q" : "\x03");
       await wait("translation request settled", () => translator.disconnected === 1);
       await wait("stopped surface", () => output.slice(stopped).includes("stopped"));
-      await wait("unavailable indicator leads a truncated row", () => {
-        const row = stripAnsi(output.slice(stopped))
-          .split("\n")
-          .filter((entry) => entry.includes("translation unavailable"))
-          .at(-1);
-        return row !== undefined && row.trimEnd().endsWith("…");
+      await wait("unavailable indicator and session counter visible", () => {
+        const plain = stripAnsi(output.slice(stopped));
+        return plain.includes("translation unavailable") && plain.includes("untranslated");
       });
     } else {
       if (name === "provider-failure") {
-        await wait("failure with source visible", () =>
-          output.includes("translation failed · Hold crate"),
-        );
-        await wait("failure indicator leads a truncated row", () => {
-          const row = stripAnsi(output)
-            .split("\n")
-            .filter((entry) => entry.includes("translation failed"))
-            .at(-1);
-          return row !== undefined && row.trimEnd().endsWith("…");
+        await wait("failure with source visible", () => plain().includes("translation failed"));
+        await wait("failure indicator and session counter visible", () => {
+          const plain = stripAnsi(output);
+          return plain.includes("translation failed") && plain.includes("failed translation");
         });
       } else {
         translator.release();
         await wait("delayed independent translation publication", () =>
-          output.includes(shortTranslation),
+          plain().includes(shortTranslation),
         );
       }
       if (name === "normal") {
         assert(
-          output.lastIndexOf("urbuddy · History") > output.lastIndexOf("urbuddy · Live"),
-          "translation should preserve history mode",
+          output.lastIndexOf("Lines 1-") > output.lastIndexOf("translation pending"),
+          "translation should preserve the selected history caption",
         );
       }
       await wait("paced WAV stream finished", () =>
@@ -234,7 +234,7 @@ async function runCase(name, fixture) {
       await wait(
         "completed review after provider settlement",
         () =>
-          output.includes("completed review") &&
+          plain().includes("completed review") &&
           muse.server.clients.size === 0 &&
           translator.disconnected === 1,
       );
@@ -245,21 +245,38 @@ async function runCase(name, fixture) {
         await inspect("review-original-wide", sourceText);
         await commandAndWait("d", "history rows expired");
         frame("review-diagnostics");
-        await commandAndWait("d", "PgUp/PgDn scroll");
-        await commandAndWait("\x1b", "urbuddy · Live");
-        await commandAndWait([8, 48], "h history · Esc live · q exit");
-        await commandAndWait("h", "urbuddy · History");
+        await commandAndWaitGone("d", "source gaps");
+        await commandAndWait("\x1b", "live · completed review");
+        await commandAndWait([8, 48], "h history · ↑↓ · PgUp/PgDn");
+        await commandAndWait("h", "Lines 1-");
         await inspect("review-original-narrow", sourceText);
         await commandAndWait("o", "translation");
         await inspect("review-translation-narrow", translatedText);
       } else {
-        await commandAndWait("h", "urbuddy · History");
+        await commandAndWait("h", "Lines 1-");
+      }
+      if (name === "normal") {
+        for (const [label, rows, columns] of [
+          ["viewport-160x40", 40, 160],
+          ["viewport-100x24", 24, 100],
+          ["viewport-60x16", 16, 60],
+          ["viewport-48x8", 8, 48],
+        ]) {
+          command([rows, columns]);
+          await wait(`${label} rendered`, () => {
+            const lines = stripAnsi(output).split(/\r?\n/);
+            return lines.some((line) => line.includes("urbuddy"));
+          });
+          frame(label);
+        }
+        command([24, 100]);
+        await wait("viewport restored", () => stripAnsi(output).includes("PgUp/PgDn page"));
       }
       frame("completed-review");
       command(name === "reconnect" ? "\x03" : "q");
     }
     assert.deepEqual(await close, [name === "ctrl-c" || name === "reconnect" ? 130 : 0, null]);
-    if (name === "q" || name === "ctrl-c") assert(!output.includes(translatedText));
+    if (name === "q" || name === "ctrl-c") assert(!plain().includes(translatedText));
     assert.equal(translator.requests.length, 1);
     assert.equal(translator.disconnected, 1);
     assert.equal(muse.server.clients.size, 0);

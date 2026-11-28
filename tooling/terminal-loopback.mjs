@@ -22,7 +22,7 @@ export const mergedSource = [
 ].join(" ");
 export const mergedTranslation = [
   shortTranslation,
-  "María akan menghitung 19 peti tersegel sebelum pukul 08:30, dan saya akaneriksa jumlahnya.",
+  "María akan menghitung 19 peti tersegel sebelum pukul 08:30, dan saya akan memeriksa jumlahnya.",
   "Jika pemeriksa menandatangani formulir, pindahkan hanya peti biru ke ruang empat.",
   "Jika timbangan menunjukkan lebih dari 24 kilogram, biarkan peti itu di atas palet.",
   "Pengemudi setuju menunggu hingga bendera hijau terlihat dari gerbang selatan.",

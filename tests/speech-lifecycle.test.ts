@@ -1617,7 +1617,7 @@ describe("transcription continuity and cleanup", () => {
       },
     });
     expect(outcome.isOk()).toBe(true);
-    expect(errLines.some((line) => line.includes("disclosure"))).toBe(true);
+    expect(errLines.some((line) => line.includes("Disclosure:"))).toBe(true);
     expect(lines.every((line) => !line.includes("disclosure"))).toBe(true);
   });
 

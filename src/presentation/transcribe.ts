@@ -20,14 +20,14 @@ import {
   type TranscriptEvent,
   type TranscriptionSummary,
 } from "@modules/perception/speech";
-import { CaptionHistory, type CaptionSnapshot } from "@modules/session/captions";
+import { CaptionHistory } from "@modules/session/captions";
 import { acceptedTranscript } from "@modules/session/events";
 import { SessionAdmission } from "@modules/session/runtime";
 import { stripFormatting } from "@platform/output";
 import { err, ok, type Result } from "neverthrow";
 
 import type { CliOutput } from "./output.js";
-import type { TerminalHandle } from "./terminal.js";
+import type { TerminalHandle, TerminalState } from "./terminal.js";
 
 export interface TranscribeInput {
   readonly file?: string;
@@ -56,7 +56,7 @@ export interface TranscribeDeps {
   readonly clock: Clock;
   readonly sessionId?: string;
   readonly openTerminal?: (
-    initial: CaptionSnapshot,
+    initial: TerminalState,
     stop: () => void,
     cancel: () => void,
   ) => TerminalHandle;
@@ -164,6 +164,7 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
     const translationSignal = AbortSignal.any([signal, translationController.signal]);
     const captions =
       input.interactive === true ? new CaptionHistory(translationConfig.enabled) : undefined;
+    const notices: string[] = [];
     let terminal: TerminalHandle | undefined;
     const refresh = (): void => {
       if (captions !== undefined) terminal?.update(captions.snapshot());
@@ -222,9 +223,9 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
         const recipient = deps.translationLoopbackEndpoint
           ? "local OpenAI test endpoint"
           : "OpenAI (api.openai.com)";
-        await input.output.errLine(
+        notices.push(
           stripFormatting(
-            `disclosure: finalized transcript text and recent context will be sent to ${recipient} for ${translationConfig.sourceLanguage} → ${translationConfig.targetLanguage} translation (${created.value.modelId}). Urbuddy does not store this translation.`,
+            `Disclosure: finalized speech text and context go to ${recipient}. Not stored.`,
           ),
         );
         scheduler = new TranslationScheduler({
@@ -255,16 +256,29 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
         return await fail(appError("CANCELLED", "transcription cancelled"));
       }
       if (input.file === undefined) {
-        await input.output.errLine(
+        notices.push(
           stripFormatting(
-            "disclosure: system-wide macOS audio will be sent to the selected cloud speech provider (Meta Muse). No audio is stored by urbuddy.",
+            "Disclosure: system-wide macOS audio is sent to Meta Muse. No audio is stored.",
           ),
         );
       }
       if (signal.aborted) return await fail(appError("CANCELLED", "transcription cancelled"));
       if (captions !== undefined) {
         terminal = openTerminal?.(
-          captions.snapshot(),
+          {
+            snapshot: captions.snapshot(),
+            selectedId: undefined,
+            original: false,
+            diagnostics: false,
+            expired: false,
+            notices,
+            translation: translationConfig.enabled
+              ? {
+                  source: translationConfig.sourceLanguage,
+                  target: translationConfig.targetLanguage,
+                }
+              : undefined,
+          },
           () => {
             if (signal.aborted) return;
             stopped = true;
@@ -272,6 +286,10 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
           },
           () => stop.abort(),
         );
+      } else {
+        for (const notice of notices) {
+          await input.output.errLine(notice);
+        }
       }
       let source: CaptureSource;
       if (input.file !== undefined) {
@@ -369,7 +387,7 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
         const detail =
           translation?.failed === true
             ? formatTranslationSummary(translation)
-            : `Final: ${outcome.value.finals} · Parsial: ${outcome.value.partials}`;
+            : `Final: ${outcome.value.finals} · Partial: ${outcome.value.partials}`;
         captions.setStatus("completed", detail);
         refresh();
         if (!signal.aborted) {
