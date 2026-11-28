@@ -218,16 +218,29 @@ separate authorization. For synthetic local verification, run
 `node tooling/smoke-terminal.mjs` against the compiled app. The smoke runner
 starts local speech and translation stubs.
 
-Press H to enter history, then use Up and Down to select a caption.
-Use Page Up and Page Down to read the full caption, O to switch between
+The surface renders a centred reading column of at most 96 columns. The
+header carries the brand, the configured language pair, and the session
+state. The conversation shows the latest captions and speech in progress,
+and the last line carries the controls. In a short viewport, live captions
+can show a preview. History pages through the complete retained text.
+
+The CLI displays the full disclosure before sending audio or transcript
+text. During an interactive session, routine logs are deferred until the
+terminal closes.
+
+Press H to enter history, then use Up and Down to select a caption. Use
+Page Up and Page Down to page through the full caption, O to switch between
 translation and original, D for diagnostics, and Esc to return to live
 captions. The interactive terminal stays open for review after source and
 translation work finish. Q stops an active session or exits completed
 review. Ctrl-C cancels. The existing text and JSON modes exit when work
 finishes.
 
-The surface shows committed translations and source partials. History is
-bounded and ephemeral. Coverage and translation failures remain visible.
+A committed translation is the primary line and the original stays one key
+press away. Source partials and untranslated speech stay visible with
+their status, and the header repeats every degradation count so a caption
+that scrolls away cannot hide a pending, failed, untranslated, superseded,
+or coverage-uncertain state. History is bounded and ephemeral.
 Milestone 4 semantic qualification and Milestone 5 human validation remain
 open.
 
@@ -240,6 +253,11 @@ compiled terminal against them. Run that command in a second terminal and
 drive the surface yourself. No provider request is made and no audio leaves
 the machine. The session streams two utterances, then holds a completed
 review until you press Q.
+
+In the review, press H, then Up to select the first caption. Resize the
+terminal to about 60 columns and page with Page Up and Page Down to read a
+long caption end to end. Press O for the original text, D for diagnostics,
+and Esc to return to the live view.
 
 Available profiles: `development`, `simulation`, `evaluation`,
 `personal`, `offline`. Forbidden grants return `CONFIG_INVALID` (exit

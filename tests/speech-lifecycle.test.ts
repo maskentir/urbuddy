@@ -1617,7 +1617,9 @@ describe("transcription continuity and cleanup", () => {
       },
     });
     expect(outcome.isOk()).toBe(true);
-    expect(errLines.some((line) => line.includes("disclosure"))).toBe(true);
+    expect(errLines).toContain(
+      "disclosure: system-wide macOS audio will be sent to the selected cloud speech provider (Meta Muse). No audio is stored by urbuddy.",
+    );
     expect(lines.every((line) => !line.includes("disclosure"))).toBe(true);
   });
 

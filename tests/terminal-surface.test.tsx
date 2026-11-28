@@ -1,10 +1,19 @@
 import type { Caption, CaptionSnapshot } from "@modules/session/captions";
-import { TerminalSurface, type TerminalState } from "@presentation/terminal";
+import { displayWidth, TerminalSurface, type TerminalState } from "@presentation/terminal";
 import { renderToString } from "ink";
 import { describe, expect, test, vi } from "vitest";
 
-function row(id: string, text: string, translation: Caption["translation"], final = true): Caption {
-  return { id, revision: 1, text, final, atMs: 1, translation };
+type Translation =
+  | { readonly state: "unavailable" | "pending" | "superseded" }
+  | { readonly state: "failed"; readonly reason: string }
+  | {
+      readonly state: "committed" | "provisional";
+      readonly text: string;
+      readonly uncertain: boolean;
+    };
+
+function row(id: string, text: string, translation: Translation, final = true, atMs = 0): Caption {
+  return { id, revision: 1, text, final, atMs, translation };
 }
 
 function makeState(snapshot: CaptionSnapshot, extra: Partial<TerminalState> = {}): TerminalState {
@@ -14,6 +23,8 @@ function makeState(snapshot: CaptionSnapshot, extra: Partial<TerminalState> = {}
     original: false,
     diagnostics: false,
     expired: false,
+    notices: [],
+    translation: { source: "auto", target: "id" },
     ...extra,
   };
 }
@@ -25,119 +36,299 @@ function makeSnapshot(
   return { rows, gaps: 0, dropped: 0, status: "running", ...extra };
 }
 
+interface View {
+  readonly columns: number;
+  readonly rows: number;
+  readonly lines: readonly string[];
+}
+
+function render(state: TerminalState, viewport: View): View {
+  const output = renderToString(
+    <TerminalSurface state={state} onAction={vi.fn()} viewport={viewport} />,
+    { columns: viewport.columns },
+  );
+  const lines = output.split("\n");
+  expect(lines.length).toBeLessThanOrEqual(viewport.rows);
+  for (const line of lines) {
+    expect(displayWidth(line)).toBeLessThanOrEqual(viewport.columns);
+  }
+  return { ...viewport, lines };
+}
+
+const VIEWPORTS: readonly View[] = [
+  { columns: 160, rows: 40, lines: [] },
+  { columns: 100, rows: 24, lines: [] },
+  { columns: 60, rows: 16, lines: [] },
+  { columns: 48, rows: 8, lines: [] },
+];
+
+const LONG_SOURCE =
+  "Do not release the shipment unless the inspector signs. ".repeat(4) +
+  "Hold 19 crates at gate Ω.";
+const LONG_TRANSLATION =
+  "Jangan lepaskan kiriman kecuali pemeriksa sudah menandatangani. ".repeat(4) +
+  "Tahan 19 peti di gerbang Ω.";
+
 describe("production terminal surface", () => {
-  test("keeps source visible until a committed translation exists", () => {
-    const output = renderToString(
-      <TerminalSurface
-        state={makeState(
-          makeSnapshot([
-            row("one", "Ready", { state: "committed", text: "Siap", uncertain: false }),
-            row("two", "Processing", { state: "pending" }, false),
-            row("three", "Failed source", { state: "failed", reason: "provider unavailable" }),
-            row("four", "Old source", { state: "superseded" }),
-            row("unavailable", "Untranslated source", { state: "unavailable" }),
-            row("five", "Maybe", { state: "provisional", text: "Mungkin", uncertain: true }),
-          ]),
-        )}
-        onAction={vi.fn()}
-      />,
+  test("shows the translation as the primary line and keeps the source reachable", () => {
+    const view = render(
+      makeState(
+        makeSnapshot([
+          row("one", "Ready", { state: "committed", text: "Siap", uncertain: false }),
+          row("two", "Processing", { state: "pending" }, false),
+        ]),
+      ),
+      VIEWPORTS[1] as View,
     );
+    const output = view.lines.join("\n");
     expect(output).toContain("Siap");
-    expect(output).toContain("Processing …");
-    expect(output).toContain("translation failed · Failed source");
-    expect(output).toContain("translation superseded · Old source");
-    expect(output).toContain("translation unavailable · Untranslated source");
-    expect(output).toContain("provisional · coverage uncertain · Mungkin");
     expect(output).not.toContain("Ready");
+    expect(output).toContain("Processing …");
   });
 
-  test("renders diagnostics, gaps, and expired history honestly", () => {
-    const output = renderToString(
-      <TerminalSurface
-        state={makeState(
-          makeSnapshot([], {
-            gaps: 2,
-            dropped: 3,
-            lastGap: "reconnect",
-            status: "failed",
-            detail: "Muse disconnected",
-          }),
-          { diagnostics: true, expired: true },
-        )}
-        onAction={vi.fn()}
-      />,
+  test("keeps every degradation indicator visible", () => {
+    const view = render(
+      makeState(
+        makeSnapshot([
+          row("one", "Ready", { state: "committed", text: "Siap", uncertain: true }),
+          row("two", "Broken", { state: "failed", reason: "provider unavailable" }),
+          row("three", "Old", { state: "superseded" }),
+          row("four", "Untranslated", { state: "unavailable" }),
+          row("five", "Waiting", { state: "pending" }),
+        ]),
+      ),
+      VIEWPORTS[1] as View,
     );
+    const output = view.lines.join("\n");
+    expect(output).toContain("coverage uncertain");
+    expect(output).toContain("translation failed: provider unavailable");
+    expect(output).toContain("translation superseded");
+    expect(output).toContain("translation unavailable");
+    expect(output).toContain("translation pending");
+  });
+
+  test("summarises degradation in the header so a scrolled caption cannot hide it", () => {
+    const view = render(
+      makeState(
+        makeSnapshot(
+          [
+            row("one", "Broken", { state: "failed", reason: "provider unavailable" }),
+            row("two", "Uncertain", { state: "committed", text: "Tidak pasti", uncertain: true }),
+          ],
+          { gaps: 2, dropped: 3 },
+        ),
+      ),
+      VIEWPORTS[1] as View,
+    );
+    const output = view.lines.join("\n");
+    expect(output).toContain("2 gaps");
+    expect(output).toContain("3 expired");
+    expect(output).toContain("1 failed translation");
+    expect(output).toContain("1 coverage uncertain");
+  });
+
+  test("uses the configured language pair and an intuitive session state", () => {
+    const view = render(
+      makeState(makeSnapshot([], { status: "completed" }), {
+        translation: { source: "en", target: "ja" },
+      }),
+      VIEWPORTS[1] as View,
+    );
+    const output = view.lines.join("\n");
+    expect(output).toContain("en → ja");
+    expect(output).toContain("experimental");
+    expect(output).toContain("completed review");
+  });
+
+  test("labels every session state", () => {
+    const states: readonly [CaptionSnapshot["status"], string][] = [
+      ["starting", "starting"],
+      ["running", "listening"],
+      ["settling", "finishing"],
+      ["completed", "completed review"],
+      ["stopped", "stopped"],
+      ["failed", "failed"],
+    ];
+    for (const [status, label] of states) {
+      const view = render(makeState(makeSnapshot([], { status })), VIEWPORTS[1] as View);
+      expect(view.lines.join("\n")).toContain(label);
+    }
+  });
+
+  test("shows relative receipt timestamps rather than provider audio time", () => {
+    const view = render(
+      makeState(
+        makeSnapshot([
+          row("one", "Ready", { state: "committed", text: "Siap", uncertain: false }, true, 12_400),
+          row(
+            "two",
+            "Later",
+            { state: "committed", text: "Nanti", uncertain: false },
+            true,
+            65_000,
+          ),
+        ]),
+      ),
+      VIEWPORTS[1] as View,
+    );
+    const output = view.lines.join("\n");
+    expect(output).toContain("+0:12");
+    expect(output).toContain("+1:05");
+  });
+
+  test("renders diagnostics and the expired history marker honestly", () => {
+    const view = render(
+      makeState(
+        makeSnapshot([], {
+          gaps: 2,
+          dropped: 3,
+          lastGap: "capture gap from sample 48000 to sample 96000",
+          detail: "Final: 2 · Partial: 1",
+        }),
+        { diagnostics: true, expired: true },
+      ),
+      VIEWPORTS[1] as View,
+    );
+    const output = view.lines.join("\n");
     expect(output).toContain("2 source gaps");
     expect(output).toContain("3 history rows expired");
-    expect(output).toContain("reconnect");
-    expect(output).toContain("Muse disconnected");
+    expect(output).toContain("capture gap from sample 48000 to sample 96000");
+    expect(output).toContain("Final: 2 · Partial: 1");
     expect(output).toContain("history item expired");
   });
 
-  test("wraps selected text rather than shortening it to a compact row", () => {
-    const source =
-      "Do not release the shipment unless the inspector signs. ".repeat(4) +
-      "Hold 19 crates at gate Ω.";
-    const translation =
-      "Jangan lepaskan kiriman kecuali pemeriksa sudah menandatangani. ".repeat(4) +
-      "Tahan 19 peti di gerbang Ω.";
-    const snapshot = makeSnapshot([
-      row("selected", source, { state: "committed", text: translation, uncertain: true }),
-    ]);
-    for (const [original, tail] of [
-      [true, "Hold 19 crates at gate Ω."],
-      [false, "Tahan 19 peti di gerbang Ω."],
-    ] as const) {
-      const output = renderToString(
-        <TerminalSurface
-          state={makeState(snapshot, { selectedId: "selected", original })}
-          onAction={vi.fn()}
-        />,
-        { columns: 40 },
-      );
-      expect(output.replace(/\s+/g, " ")).toContain(tail);
-      expect(output).toContain("coverage uncertain");
-    }
-  });
-
-  test("keeps translation status visible ahead of long captions in a narrow terminal", () => {
-    const long = "Long source text. ".repeat(20);
-    const output = renderToString(
-      <TerminalSurface
-        state={makeState(
-          makeSnapshot([
-            row("pending", long, { state: "pending" }),
-            row("failed", long, { state: "failed", reason: "provider-failed" }),
-            row("unavailable", long, { state: "unavailable" }),
-            row("superseded", long, { state: "superseded" }),
-            row("uncertain", long, { state: "committed", text: long, uncertain: true }),
-          ]),
-        )}
-        onAction={vi.fn()}
-      />,
-      { columns: 32 },
+  test("keeps the disclosure visible without spending the conversation budget", () => {
+    const view = render(
+      makeState(
+        makeSnapshot([row("one", "Ready", { state: "committed", text: "Siap", uncertain: false })]),
+        {
+          notices: [
+            {
+              full: "Disclosure: finalized speech text and context go to local OpenAI test endpoint. Not stored.",
+              compact:
+                "Disclosure: finalized speech text and context go to local OpenAI test endpoint. Not stored.",
+            },
+          ],
+        },
+      ),
+      VIEWPORTS[1] as View,
     );
-    for (const status of [
-      "translation pending",
-      "translation failed",
-      "translation unavailable",
-      "translation superseded",
-      "coverage uncertain",
-    ]) {
-      expect(output).toContain(status);
+    const output = view.lines.join("\n");
+    expect(output).toContain("Disclosure: finalized speech text and context go to local OpenAI");
+    expect(output).toContain("Not stored.");
+    expect(output).toContain("Siap");
+  });
+
+  test("fits every representative viewport and keeps the newest conversation visible", () => {
+    const rows = Array.from({ length: 12 }, (_, index) =>
+      row(
+        `${index}`,
+        `Caption ${index} ${LONG_SOURCE}`,
+        { state: "committed", text: LONG_TRANSLATION, uncertain: false },
+        true,
+        index * 4000,
+      ),
+    );
+    for (const viewport of VIEWPORTS) {
+      const view = render(makeState(makeSnapshot(rows)), viewport);
+      const output = view.lines.join("\n");
+      expect(output).toContain("urbuddy");
+      expect(output).toContain("h history");
+      expect(output).toContain("q");
+      expect(output).toContain("Jangan lepaskan kiriman");
     }
   });
 
-  test("uses a selected history window instead of the live tail", () => {
+  test("keeps the current speech visible at the constrained viewport", () => {
+    const view = render(
+      makeState(
+        makeSnapshot([
+          row("one", "Ready", { state: "committed", text: "Siap", uncertain: false }),
+          row("two", "Still speaking", { state: "unavailable" }, false),
+        ]),
+      ),
+      VIEWPORTS[3] as View,
+    );
+    const output = view.lines.join("\n");
+    expect(output).toContain("Still speaking …");
+  });
+
+  test("reserves controls for long partials, notices, degradation and open diagnostics at 48 × 8", () => {
+    const output = render(
+      makeState(
+        makeSnapshot(
+          [
+            row("failed", "Failed source", { state: "failed", reason: LONG_SOURCE }),
+            row("uncertain", "Early source", {
+              state: "committed",
+              text: LONG_TRANSLATION,
+              uncertain: true,
+            }),
+            row(
+              "speaking",
+              "Latest partial " + LONG_SOURCE.repeat(6),
+              { state: "unavailable" },
+              false,
+            ),
+          ],
+          { gaps: 2, dropped: 3, lastGap: LONG_SOURCE, detail: LONG_TRANSLATION },
+        ),
+        {
+          diagnostics: true,
+          notices: [
+            { full: LONG_SOURCE, compact: "Speech disclosure" },
+            { full: LONG_TRANSLATION, compact: "Translation disclosure" },
+          ],
+        },
+      ),
+      { columns: 48, rows: 8, lines: [] },
+    ).lines.join("\n");
+    expect(output).toContain("live · listening");
+    expect(output).toContain("Latest partial");
+    expect(output).toContain("1 failed");
+    expect(output).toContain("1 uncertain");
+    expect(output).toContain("h history");
+    expect(output).toMatch(/Esc · q\s*$/);
+  });
+
+  test("shows the full selected caption with pagination at every viewport", () => {
+    const view = render(
+      makeState(
+        makeSnapshot([
+          row("one", LONG_SOURCE, { state: "committed", text: LONG_TRANSLATION, uncertain: false }),
+        ]),
+        { selectedId: "one" },
+      ),
+      VIEWPORTS[3] as View,
+    );
+    const output = view.lines.join(" ").replace(/\s+/g, " ");
+    expect(output).toContain("translation");
+    expect(output).toMatch(/Lines 1-\d+\/8/);
+    expect(output).toContain("Jangan lepaskan kiriman");
+  });
+
+  test("keeps the selected caption in the original language on request", () => {
+    const view = render(
+      makeState(
+        makeSnapshot([
+          row("one", LONG_SOURCE, { state: "committed", text: LONG_TRANSLATION, uncertain: false }),
+        ]),
+        { selectedId: "one", original: true },
+      ),
+      VIEWPORTS[2] as View,
+    );
+    const output = view.lines.join(" ").replace(/\s+/g, " ");
+    expect(output).toContain("original");
+    expect(output).toContain("Do not release the shipment unless the inspector signs.");
+    expect(output).toContain("Hold 19 crates at gate Ω.");
+  });
+
+  test("keeps the conversation window on the selected caption", () => {
     const rows = Array.from({ length: 80 }, (_, index) =>
       row(`${index}`, `Source ${index}`, { state: "pending" }),
     );
-    const output = renderToString(
-      <TerminalSurface
-        state={makeState(makeSnapshot(rows), { selectedId: "10" })}
-        onAction={vi.fn()}
-      />,
-    );
+    const view = render(makeState(makeSnapshot(rows), { selectedId: "10" }), VIEWPORTS[1] as View);
+    const output = view.lines.join("\n");
     expect(output).toContain("Source 10");
     expect(output).not.toContain("Source 79");
   });
