@@ -231,6 +231,16 @@ bounded and ephemeral. Coverage and translation failures remain visible.
 Milestone 4 semantic qualification and Milestone 5 human validation remain
 open.
 
+### Founder walkthrough
+
+`pnpm terminal:walkthrough` starts a local speech loopback and a local
+translation loopback, generates a synthetic WAV under
+`evaluation/terminal/walkthrough/`, and prints the command that runs the
+compiled terminal against them. Run that command in a second terminal and
+drive the surface yourself. No provider request is made and no audio leaves
+the machine. The session streams two utterances, then holds a completed
+review until you press Q.
+
 Available profiles: `development`, `simulation`, `evaluation`,
 `personal`, `offline`. Forbidden grants return `CONFIG_INVALID` (exit
 code 3). Validation rejects bad configuration; runtime enforcement
