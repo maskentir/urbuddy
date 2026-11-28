@@ -18,6 +18,7 @@ import {
   startMuse,
   startTranslation,
 } from "./terminal-loopback.mjs";
+import { TerminalViewport } from "./terminal-viewport.mjs";
 
 const cli = fileURLToPath(new URL("../dist/bootstrap/main.js", import.meta.url));
 const evidenceRoot =
@@ -31,6 +32,9 @@ def resize(fd, rows, columns):
 pid, master = pty.fork()
 if pid == 0:
     resize(1, int(os.environ["URBUDDY_PTY_ROWS"]), int(os.environ["URBUDDY_PTY_COLUMNS"]))
+    if os.environ["URBUDDY_PTY_PREFILL"] == "1":
+        for index in range(90):
+            print(f"prior shell output {index}", flush=True)
     os.execv(sys.argv[1], sys.argv[1:])
 while True:
     ready, _, _ = select.select([master, sys.stdin], [], [])
@@ -64,15 +68,14 @@ async function runCase(name, fixture) {
   const walkthrough = name === "walkthrough";
   const secondSource = "Call the warehouse before the second gate closes.";
   const secondTranslation = "Telepon gudang sebelum gerbang kedua ditutup.";
-  const sourceText =
-    name === "normal" || name === "provider-failure" || walkthrough ? mergedSource : shortSource;
+  const sourceText = name === "normal" || name === "provider-failure" ? mergedSource : shortSource;
   const translatedText = name === "normal" ? mergedTranslation : shortTranslation;
   const muse = startMuse(changes, sourceText);
   const translator = startTranslation(
     changes,
     name === "provider-failure",
     walkthrough
-      ? (source) => (source === secondSource ? secondTranslation : mergedTranslation)
+      ? (source) => (source === secondSource ? secondTranslation : shortTranslation)
       : translatedText,
   );
   await Promise.all([muse.listening, translator.listening]);
@@ -97,6 +100,7 @@ async function runCase(name, fixture) {
         FORCE_COLOR: "1",
         URBUDDY_PTY_ROWS: walkthrough ? "8" : "24",
         URBUDDY_PTY_COLUMNS: walkthrough ? "48" : "100",
+        URBUDDY_PTY_PREFILL: walkthrough || name === "reconnect" ? "1" : "0",
         URBUDDY_TRANSCRIBE_ENDPOINT: `ws://127.0.0.1:${muse.server.address().port}`,
         URBUDDY_TRANSLATE_ENDPOINT: `http://127.0.0.1:${translator.server.address().port}/v1`,
       },
@@ -111,14 +115,19 @@ async function runCase(name, fixture) {
   });
   let output = "";
   let errors = "";
+  const screen = new TerminalViewport(walkthrough ? 8 : 24, walkthrough ? 48 : 100);
   child.stdout.setEncoding("utf8").on("data", (chunk) => {
     output += chunk;
+    screen.feed(chunk);
     changes.emit("change");
   });
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
     errors += chunk;
   });
-  const command = (data) => child.stdin.write(`${JSON.stringify(data)}\n`);
+  const command = (data) => {
+    if (Array.isArray(data)) screen.resize(...data);
+    child.stdin.write(`${JSON.stringify(data)}\n`);
+  };
   const checked = [];
   const wait = async (label, predicate) => {
     const signal = AbortSignal.timeout(7_000);
@@ -132,37 +141,42 @@ async function runCase(name, fixture) {
       throw new Error(`${name}: ${label} failed`, { cause: error });
     }
   };
-  const frame = (stage) => writeFileSync(join(evidenceRoot, `${name}-${stage}.ansi`), output);
-  const plain = () => stripAnsi(output);
-  const latestFrame = (offset = 0) => {
-    const end = output.lastIndexOf("\x1b[?2026l");
-    const start = output.lastIndexOf("\x1b[?2026h", end);
-    return start < offset || end < 0 ? "" : stripAnsi(output.slice(start, end));
+  const frame = (stage) => {
+    writeFileSync(join(evidenceRoot, `${name}-${stage}.ansi`), output);
+    writeFileSync(join(evidenceRoot, `${name}-${stage}.txt`), screen.frame.text + "\n");
   };
+  const plain = () => stripAnsi(output);
+  const latestFrame = (offset = 0) => screen.after(offset);
   const commandAndWait = async (data, required) => {
     const offset = output.length;
     command(data);
-    await wait(required, () => stripAnsi(output.slice(offset)).includes(required));
+    await wait(required, () => latestFrame(offset).includes(required));
   };
   const commandAndWaitGone = async (data, gone) => {
     const offset = output.length;
     command(data);
     await wait(`gone ${gone}`, () => {
-      const frame = latestFrame(offset);
-      return frame.length > 0 && !frame.includes(gone);
+      const current = latestFrame(offset);
+      return current.length > 0 && !current.includes(gone);
+    });
+  };
+  const resize = async (rows, columns, required) => {
+    const offset = output.length;
+    command([rows, columns]);
+    await wait(`${columns} × ${rows}: ${required}`, () => {
+      const current = latestFrame(offset);
+      const left = Math.floor((columns - Math.min(columns, 96)) / 2);
+      return current.includes(required) && current.split("\n")[0]?.indexOf("urbuddy") === left;
     });
   };
   const page = () => {
-    const lastTitle = output.lastIndexOf("urbuddy");
-    if (lastTitle === -1) return;
-    const lines = stripAnsi(output.slice(lastTitle)).split(/\r?\n/);
+    const lines = latestFrame().split("\n");
     const end = lines.findIndex((line) => /^\s*Lines \d+-\d+\/\d+\s*$/.test(line));
     if (end < 0) return;
     const [first, last, total] = lines[end].match(/\d+/g).map(Number);
     if (first === undefined || last === undefined || total === undefined) return;
-    const before = lines.slice(0, end).filter((line) => line.trim().length > 0);
-    const text = before.slice(-(last - first + 1));
-    if (text.length === last - first + 1) return { first, last, total, text };
+    const text = lines.slice(end - (last - first + 1), end);
+    if (text.every((line) => line.trim().length > 0)) return { first, last, total, text };
   };
   const inspect = async (label, expected) => {
     const seen = new Map();
@@ -173,6 +187,7 @@ async function runCase(name, fixture) {
         return current !== undefined && current.last > last;
       });
       const current = page();
+      if (last === 0) frame(`${label}-first`);
       for (const [index, line] of current.text.entries()) seen.set(current.first + index, line);
       last = current.last;
       if (last === current.total) {
@@ -189,9 +204,24 @@ async function runCase(name, fixture) {
     frame(label);
   };
   try {
-    await wait("source partial rendered", () => plain().includes(`${partialText} …`));
+    await wait("source partial rendered", () => latestFrame().includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
     if (walkthrough) {
+      assert.equal(
+        latestFrame().split("\n")[0]?.indexOf("urbuddy"),
+        0,
+        "launch after shell output must start at the visible origin",
+      );
+      await resize(70, 240, partialText);
+      frame("wide-live");
+      assert(screen.alternate);
+      assert(
+        latestFrame()
+          .split("\n")
+          .findIndex((line) => line.includes(partialText)) <= 3,
+      );
+      assert(!latestFrame().includes("prior shell output"));
+      await resize(8, 48, partialText);
       await commandAndWait("d", "source gaps");
       const longPartial = "Latest long partial " + mergedSource.repeat(2);
       const longAt = output.length;
@@ -200,46 +230,90 @@ async function runCase(name, fixture) {
         latestFrame(longAt).includes("Latest long partial"),
       );
       frame("48x8");
-      const narrow = latestFrame();
-      await commandAndWait([24, 100], "D diagnostics");
+      assert(latestFrame().includes("source gaps") && latestFrame().includes("q stop"));
+
+      await resize(70, 240, "Latest long partial");
       await commandAndWaitGone("d", "source gaps");
       muse.final();
       await wait("first walkthrough request", () => translator.requests.length === 1);
+      await commandAndWait("h", "History · 1/1 · original");
+      assert(latestFrame().includes(shortSource) && latestFrame().includes("translation pending"));
       translator.release();
-      await wait("first walkthrough translation", () =>
-        plain().includes("Tahan peti sembilan belas"),
+      await wait("first delayed translation in History", () =>
+        latestFrame().includes("History · 1/1 · translation"),
       );
       muse.turn(2, secondSource, "Call the warehouse", 1400);
       await wait("second walkthrough request", () => translator.requests.length === 2);
+      await wait("new speech leaves History selection intact", () =>
+        latestFrame().includes("History · 1/2 · translation"),
+      );
+      assert(latestFrame().includes(shortTranslation));
       translator.release();
+      await commandAndWait("\x1b", "live · listening");
+      await wait("second translation in live view", () =>
+        latestFrame().includes(secondTranslation),
+      );
       await wait("source input ended", () =>
         muse.events.some((event) => event.type === "input-ended"),
       );
       muse.complete();
       await wait(
         "walkthrough review",
-        () => latestFrame().includes("completed review") && translator.disconnected === 2,
+        () =>
+          latestFrame().includes("completed review") &&
+          translator.disconnected === 2 &&
+          muse.server.clients.size === 0,
       );
-      frame("100x24");
-      const latest = latestFrame();
-      assert(latest.includes("Tahan peti sembilan belas") && latest.includes(secondTranslation));
-      assert(
-        narrow.includes("source gaps") &&
-          narrow.includes("h history") &&
-          narrow.includes("Esc · q"),
-        "long current speech and diagnostics must leave the controls visible",
-      );
-      const preflight = output.slice(0, output.indexOf(partialText));
+      frame("wide-completed");
+      const completed = latestFrame().split("\n");
+      const first = completed.findIndex((line) => line.includes(shortTranslation));
+      const second = completed.findIndex((line) => line.includes(secondTranslation));
+      const controls = completed.findIndex((line) => line.includes("q exit"));
+      assert(first > 0 && first <= 3 && second > first && controls === second + 1);
+      assert(completed.slice(controls + 1).every((line) => line === ""));
+
+      await commandAndWait("h", "history · completed review");
+      frame("history-entry");
+      const history = latestFrame().split("\n");
+      const selected = history.findIndex((line) => line.includes(secondTranslation));
+      assert(selected > 0 && history[selected - 1].includes("History · 2/2 · translation"));
+      assert.match(history[selected + 1], /Lines 1-1\/1/);
+      assert(history[selected + 3].includes("q exit"));
+      await commandAndWait("o", "History · 2/2 · original");
+      assert(latestFrame().includes(secondSource));
+      await commandAndWait("d", "gpt-6.1-terra");
+      assert(latestFrame().includes("History · 2/2 · original"));
+      frame("diagnostics");
+      await commandAndWaitGone("d", "source gaps");
+      await resize(60, 200, "History · 2/2 · original");
+      await resize(24, 80, "History · 2/2 · original");
+      await resize(8, 48, "History · 2/2 · original");
+      assert(latestFrame().includes("Lines 1-") && latestFrame().includes("q exit"));
+      frame("history-constrained");
+      await commandAndWait([4, 32], "Terminal too small");
+      assert(latestFrame().includes("q"));
+      await resize(70, 240, "History · 2/2 · original");
+      frame("resize-recovery");
+      await commandAndWait("\x1b[A", "History · 1/2 · original");
+      await commandAndWait("\x1b[B", "History · 2/2 · original");
+      await commandAndWait("\x1b", "live · completed review");
+
+      const preflight = output.slice(0, output.indexOf("\x1b[?1049h"));
       assert.match(
         stripAnsi(preflight).replace(/\s+/g, " "),
         /local OpenAI test endpoint.*auto → id.*gpt-6\.1-terra/,
       );
       assert(!output.includes('"msg":"app started"'), "operational log reached an active surface");
+      await commandAndWait([4, 32], "Terminal too small");
       command("q");
       assert.deepEqual(await close, [0, null]);
-      assert(
-        output.includes('"msg":"app started"'),
-        "the configured startup log should be delivered after teardown",
+      assert(!screen.alternate && screen.cursorVisible);
+      assert(!screen.text.includes("completed review"));
+      assert(output.indexOf('"msg":"app started"') > output.indexOf("\x1b[?1049l"));
+      assert.equal(
+        screen.alternateScrolls,
+        0,
+        "active frames must not scroll the alternate screen",
       );
       return { name, checked, status: child.exitCode, sourceEvents: muse.events };
     }
@@ -255,13 +329,13 @@ async function runCase(name, fixture) {
       );
     }
     if (name === "normal") await commandAndWait("h", "Lines 1-");
-    if (name === "provider-failure") await commandAndWait([8, 48], "h history · ↑↓ · PgUp/PgDn");
+    if (name === "provider-failure") await resize(8, 48, "q stop");
     const finalized = output.length;
     muse.final();
     await wait("exactly one final request", () => translator.requests.length === 1);
     if (name !== "provider-failure") {
       await wait("pending source and translation", () =>
-        stripAnsi(output.slice(finalized)).includes("translation pending"),
+        latestFrame(finalized).includes("translation pending"),
       );
     }
     const [request] = translator.requests;
@@ -271,7 +345,7 @@ async function runCase(name, fixture) {
 
     if (name === "q" || name === "ctrl-c") {
       assert.equal(translator.disconnected, 0);
-      await commandAndWait([8, 48], "h history · ↑↓ · PgUp/PgDn");
+      await resize(8, 48, "q stop");
       const stopped = output.length;
       command(name === "q" ? "q" : "\x03");
       await wait("translation request settled", () => translator.disconnected === 1);
@@ -282,16 +356,19 @@ async function runCase(name, fixture) {
       });
     } else {
       if (name === "provider-failure") {
-        await wait("failure with source visible", () => plain().includes("translation failed"));
-        await wait("failure indicator and session counter visible", () => {
-          const plain = stripAnsi(output);
-          return /translation failed: provider-failed/i.test(plain) && /\b1 failed\b/.test(plain);
+        await wait("failure with source and counter visible", () => {
+          const current = latestFrame();
+          return (
+            current.includes("Hold crate nineteen") &&
+            /translation failed: provider-failed/i.test(current) &&
+            /\b1 failed\b/.test(current)
+          );
         });
       } else {
         const released = output.length;
         translator.release();
         await wait("delayed independent translation publication", () =>
-          stripAnsi(output.slice(released)).includes(shortTranslation),
+          latestFrame(released).includes(shortTranslation),
         );
       }
       if (name === "normal") {
@@ -326,10 +403,18 @@ async function runCase(name, fixture) {
         frame("review-diagnostics");
         await commandAndWaitGone("d", "source gaps");
         await commandAndWait("\x1b", "live · completed review");
-        await commandAndWait([8, 48], "h history · ↑↓ · PgUp/PgDn");
+        await resize(8, 48, "q exit");
         await commandAndWait("h", "Lines 1-");
         await inspect("review-original-narrow", sourceText);
-        await commandAndWait("o", "translation");
+        const finalPage = page();
+        const previousPage = output.length;
+        command("\x1b[5~");
+        await wait(
+          "PgUp returns to previous visible lines",
+          () => latestFrame(previousPage) !== "" && page()?.first < finalPage.first,
+        );
+        await commandAndWait("o", "History · 1/1 · translation");
+        assert.equal(page()?.first, 1);
         await inspect("review-translation-narrow", translatedText);
       } else {
         await commandAndWait("h", "Lines 1-");
@@ -341,19 +426,25 @@ async function runCase(name, fixture) {
           ["viewport-60x16", 16, 60],
           ["viewport-48x8", 8, 48],
         ]) {
-          const offset = output.length;
-          command([rows, columns]);
-          await wait(`${label} rendered`, () => output.length > offset);
+          await resize(rows, columns, "History · 1/1 · translation");
+          const current = page();
+          assert(current !== undefined && current.last <= current.total);
+          assert(latestFrame().includes("q exit"));
           frame(label);
         }
-        const restored = output.length;
-        command([24, 100]);
-        await wait("viewport restored", () => output.length > restored);
+        await resize(24, 100, "History · 1/1 · translation");
       }
       frame("completed-review");
       command(name === "reconnect" ? "\x03" : "q");
     }
     assert.deepEqual(await close, [name === "ctrl-c" || name === "reconnect" ? 130 : 0, null]);
+    assert(!screen.alternate && screen.cursorVisible);
+    assert.equal(screen.alternateScrolls, 0, "active frames must not scroll the alternate screen");
+    if (name === "reconnect") {
+      assert(screen.text.includes("prior shell output 89"));
+      assert(screen.text.replace(/\s+/g, " ").includes("gpt-6.1-terra"));
+      assert(!screen.text.includes("completed review"));
+    }
     if (name === "q" || name === "ctrl-c") assert(!plain().includes(translatedText));
     assert.equal(translator.requests.length, 1);
     assert.equal(translator.disconnected, 1);

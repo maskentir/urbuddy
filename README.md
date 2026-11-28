@@ -218,31 +218,44 @@ separate authorization. For synthetic local verification, run
 `node tooling/smoke-terminal.mjs` against the compiled app. The smoke runner
 starts local speech and translation stubs.
 
-The surface renders a centred reading column of at most 96 columns. The
-header carries the brand, the configured language pair, and the session
-state. The conversation shows the latest captions and speech in progress,
-and the last line carries the controls. In a short viewport, live captions
-can show a preview. History pages through the complete retained text.
+### Interactive layout contract
 
-The CLI displays the full disclosure before sending audio or transcript
-text. During an interactive session, routine logs are deferred until the
-terminal closes.
+The terminal uses Ink's alternate screen for the active session. The
+centred reading column is at most 96 columns, including timestamps. It
+starts at the top of the viewport. The header, notices and degradation
+status, content, contextual navigation, and global controls share that
+column. Unused space follows the controls. Live view shows retained
+captions in chronological order and keeps the newest readable window when
+space runs out. A long caption or current speech can show a preview.
+Committed translation is the primary track. The source stays visible when
+translation is pending, unavailable, or failed.
 
-Press H to enter history, then use Up and Down to select a caption. Use
-Page Up and Page Down to page through the full caption, O to switch between
-translation and original, D for diagnostics, and Esc to return to live
-captions. The interactive terminal stays open for review after source and
-translation work finish. Q stops an active session or exits completed
-review. Ctrl-C cancels. The existing text and JSON modes exit when work
-finishes.
+Press H for History. It opens the latest retained caption at line 1 or
+shows an empty state. Up and Down select captions and stop at the retained
+history boundaries. Page Up and Page Down move through the selected text.
+The line range follows the text directly. O switches language tracks and
+resets the page. New speech and translation updates preserve selection.
+Expired selections are marked, and the arrow keys select available
+history. Esc returns to Live in one action. History is bounded and kept in
+session memory.
 
-A committed translation is the primary line and the original stays one key
-press away. Source partials and untranslated speech stay visible with
-their status, and the header repeats every degradation count so a caption
-that scrolls away cannot hide a pending, failed, untranslated, superseded,
-or coverage-uncertain state. History is bounded and ephemeral.
-Milestone 4 semantic qualification and Milestone 5 human validation remain
-open.
+D toggles diagnostics without changing selection or language. The display
+identifies clipped diagnostic detail. Q stops an active session or exits
+completed review. Ctrl-C cancels. Completed review opens after source and
+translation settlement, with History and diagnostics still available.
+Plain-text and JSON modes exit when work finishes.
+
+The supported minimum is 48 × 8. Smaller terminals show a resize prompt
+and keep Q and Ctrl-C active. On resize the app retains the selected
+caption and language, rewraps the text, and clamps the reading position.
+The app owns the visible screen, including after launch from a populated
+shell. Active navigation stays inside Urbuddy.
+
+The full egress disclosure prints before source admission. Diagnostics
+show details when space permits, and the complete preflight notice
+remains in the shell after the alternate screen closes. Routine
+operational logs go to stderr after Ink teardown. Milestone 4 semantic
+qualification and Milestone 5 human validation remain open.
 
 ### Founder walkthrough
 

@@ -19,6 +19,7 @@ function row(id: string, text: string, translation: Translation, final = true, a
 function makeState(snapshot: CaptionSnapshot, extra: Partial<TerminalState> = {}): TerminalState {
   return {
     snapshot,
+    history: extra.selectedId !== undefined || extra.expired === true,
     selectedId: undefined,
     original: false,
     diagnostics: false,
@@ -60,6 +61,9 @@ const VIEWPORTS: readonly View[] = [
   { columns: 100, rows: 24, lines: [] },
   { columns: 60, rows: 16, lines: [] },
   { columns: 48, rows: 8, lines: [] },
+  { columns: 80, rows: 24, lines: [] },
+  { columns: 200, rows: 60, lines: [] },
+  { columns: 240, rows: 70, lines: [] },
 ];
 
 const LONG_SOURCE =
@@ -70,6 +74,58 @@ const LONG_TRANSLATION =
   "Tahan 19 peti di gerbang Ω.";
 
 describe("production terminal surface", () => {
+  test("keeps the header, a short completed conversation, and controls together in a tall terminal", () => {
+    const view = render(
+      makeState(
+        makeSnapshot(
+          [
+            row("one", "First caption", { state: "unavailable" }),
+            row("two", "Second caption", { state: "unavailable" }),
+          ],
+          { status: "completed" },
+        ),
+      ),
+      { columns: 240, rows: 70, lines: [] },
+    );
+    const title = view.lines.findIndex((line) => line.includes("completed review"));
+    const first = view.lines.findIndex((line) => line.includes("First caption"));
+    const second = view.lines.findIndex((line) => line.includes("Second caption"));
+    const controls = view.lines.findIndex((line) => line.includes("q exit"));
+    expect(title).toBe(0);
+    expect(first).toBeGreaterThan(title);
+    expect(first - title).toBeLessThanOrEqual(2);
+    expect(second).toBeGreaterThan(first);
+    expect(controls).toBeGreaterThan(second);
+    expect(controls - second).toBeLessThanOrEqual(3);
+    expect(view.lines.slice(controls + 1).every((line) => !line.trim())).toBe(true);
+  });
+
+  test("places a short history caption directly above its pagination", () => {
+    const view = render(
+      makeState(
+        makeSnapshot(
+          [
+            row("one", "First caption", { state: "unavailable" }),
+            row("two", "Second caption", { state: "unavailable" }),
+          ],
+          { status: "completed" },
+        ),
+        { selectedId: "two" },
+      ),
+      { columns: 200, rows: 60, lines: [] },
+    );
+    expect(view.lines.findIndex((line) => /history · 2\/2/i.test(line))).toBeGreaterThanOrEqual(0);
+    const content = view.lines.findIndex((line) => line.includes("Second caption"));
+    expect(content).toBeGreaterThan(0);
+    expect(view.lines[content + 1]).toContain("Lines 1-1/1");
+    expect(view.lines.slice(content + 2, content + 5).join(" ")).toContain("q exit");
+  });
+
+  test("uses a real smaller viewport with exit controls", () => {
+    const view = render(makeState(makeSnapshot([])), { columns: 24, rows: 3, lines: [] });
+    expect(view.lines.join(" ")).toMatch(/terminal too small.*q/i);
+  });
+
   test("shows the translation as the primary line and keeps the source reachable", () => {
     const view = render(
       makeState(
@@ -194,7 +250,7 @@ describe("production terminal surface", () => {
     expect(output).toContain("3 history rows expired");
     expect(output).toContain("capture gap from sample 48000 to sample 96000");
     expect(output).toContain("Final: 2 · Partial: 1");
-    expect(output).toContain("history item expired");
+    expect(output).toContain("History item expired");
   });
 
   test("keeps the disclosure visible without spending the conversation budget", () => {
@@ -237,6 +293,29 @@ describe("production terminal surface", () => {
       expect(output).toContain("q");
       expect(output).toContain("Jangan lepaskan kiriman");
     }
+  });
+
+  test("keeps a recent finalized caption with an oversized current partial", () => {
+    const view = render(
+      makeState(
+        makeSnapshot([
+          row("final", "Completed source", {
+            state: "committed",
+            text: "Completed translation",
+            uncertain: false,
+          }),
+          row(
+            "partial",
+            "Latest speech " + LONG_SOURCE.repeat(12),
+            { state: "unavailable" },
+            false,
+          ),
+        ]),
+      ),
+      { columns: 60, rows: 16, lines: [] },
+    );
+    const output = view.lines.join("\n");
+    expect(output).toMatch(/Completed translation[\s\S]*Latest speech/);
   });
 
   test("keeps the current speech visible at the constrained viewport", () => {
@@ -287,8 +366,10 @@ describe("production terminal surface", () => {
     expect(output).toContain("Latest partial");
     expect(output).toContain("1 failed");
     expect(output).toContain("1 uncertain");
+    expect(output).toContain("Disclosure · full text on exit");
+    expect(output).toContain("detail clipped");
     expect(output).toContain("h history");
-    expect(output).toMatch(/Esc · q\s*$/);
+    expect(output).toMatch(/q stop\s*$/);
   });
 
   test("shows the full selected caption with pagination at every viewport", () => {
@@ -305,6 +386,12 @@ describe("production terminal surface", () => {
     expect(output).toContain("translation");
     expect(output).toMatch(/Lines 1-\d+\/8/);
     expect(output).toContain("Jangan lepaskan kiriman");
+  });
+
+  test("keeps an empty History view explicit", () => {
+    const view = render(makeState(makeSnapshot([]), { history: true }), VIEWPORTS[1] as View);
+    expect(view.lines.join(" ")).toContain("History · No captions yet");
+    expect(view.lines.join(" ")).toContain("Esc live");
   });
 
   test("keeps the selected caption in the original language on request", () => {

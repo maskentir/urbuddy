@@ -1,6 +1,8 @@
+import { Writable } from "node:stream";
+
 import type { Caption, CaptionSnapshot } from "@modules/session/captions";
 import { stripFormatting } from "@platform/output";
-import { Box, Text, measureElement, render, useInput, useWindowSize } from "ink";
+import { Box, Text, measureElement, render, useInput } from "ink";
 import { useLayoutEffect, useRef, useState, type JSX } from "react";
 
 const MINT = "#7EE2C0";
@@ -22,6 +24,7 @@ export interface Disclosure {
 
 export interface TerminalState {
   readonly snapshot: CaptionSnapshot;
+  readonly history: boolean;
   readonly selectedId: string | undefined;
   readonly original: boolean;
   readonly diagnostics: boolean;
@@ -257,20 +260,22 @@ function selectBlocks(
 ): Conversation {
   const selected: Caption[] = [];
   let remaining = budget;
+  let truncated = false;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
     if (row === undefined) break;
     const height = blockContentHeight(row, original, textWidth) + Number(selected.length > 0);
     if (height > remaining) {
-      if (selected.length === 0 && budget > Number(translationMarker(row) !== undefined)) {
-        return { rows: [row], truncated: true };
-      }
-      break;
+      const previewHeight = 1 + Number(translationMarker(row) !== undefined);
+      if (selected.length > 0 || previewHeight > remaining) break;
+      truncated = true;
+      remaining -= previewHeight;
+    } else {
+      remaining -= height;
     }
-    remaining -= height;
     selected.unshift(row);
   }
-  return { rows: selected, truncated: false };
+  return { rows: selected, truncated };
 }
 
 function CaptionBlock({
@@ -318,14 +323,14 @@ function HistoryCaption({
   text,
   width,
   height,
-  showLabel,
+  position,
 }: {
   readonly row: Caption;
   readonly label: string;
   readonly text: string;
   readonly width: number;
   readonly height: number;
-  readonly showLabel: boolean;
+  readonly position: string;
 }): JSX.Element {
   const content = useRef<Parameters<typeof measureElement>[0]>(null);
   const [measured, setMeasured] = useState<
@@ -361,25 +366,17 @@ function HistoryCaption({
   const marker = translationMarker(row);
   return (
     <>
-      {showLabel ? (
-        <Box flexShrink={0}>
-          <Box width={GUTTER} flexShrink={0}>
-            <Text dimColor>{elapsed(row.atMs)}</Text>
-          </Box>
-          <Box flexDirection="column" flexGrow={1}>
-            <Text color={CYAN} wrap="truncate-end">
-              {label}
-              {marker === undefined ? undefined : (
-                <Text color={marker.color}> · {marker.label}</Text>
-              )}
-            </Text>
-          </Box>
-        </Box>
-      ) : undefined}
+      <Text wrap="truncate-end">
+        <Text color={CYAN}>
+          History · {position} · {label}
+        </Text>
+        <Text dimColor> · {elapsed(row.atMs)}</Text>
+        {marker === undefined ? undefined : <Text color={marker.color}> · {marker.label}</Text>}
+      </Text>
       <Box
         width={bodyWidth}
         marginLeft={GUTTER}
-        height={height}
+        height={Math.min(height, lineCount)}
         flexDirection="column"
         flexShrink={0}
         overflow="hidden"
@@ -390,9 +387,7 @@ function HistoryCaption({
       </Box>
       <Box marginLeft={GUTTER} flexShrink={0}>
         <Text dimColor wrap="truncate-end">
-          {height <= 0
-            ? `${lineCount} lines`
-            : `Lines ${first + 1}-${Math.min(lineCount, first + height)}/${lineCount}`}
+          Lines {first + 1}-{Math.min(lineCount, first + height)}/{lineCount}
         </Text>
       </Box>
     </>
@@ -401,44 +396,18 @@ function HistoryCaption({
 
 type ControlHint = readonly [key: string, label: string];
 
-function controlHints(width: number, exitLabel: string): readonly ControlHint[] {
-  if (width < 42)
-    return [
-      ["h", "history"],
-      ["Esc", ""],
-      ["q", ""],
-    ];
-  if (width >= 87) {
-    return [
-      ["h", "history"],
-      ["↑↓", "select"],
-      ["PgUp/PgDn", "page"],
-      ["O", "original"],
-      ["D", "diagnostics"],
-      ["Esc", ""],
-      ["q", exitLabel],
-    ];
-  }
-  if (width >= 70) {
-    return [
-      ["h", "history"],
-      ["↑↓", "select"],
-      ["PgUp/PgDn", ""],
-      ["O", "text"],
-      ["D", "diag"],
-      ["Esc", ""],
-      ["q", exitLabel],
-    ];
-  }
-  return [
-    ["h", "history"],
-    ["↑↓", ""],
-    ["PgUp/PgDn", ""],
-    ["O", ""],
-    ["D", ""],
-    ["Esc", ""],
-    ["q", ""],
-  ];
+function Controls({ hints }: { readonly hints: readonly ControlHint[] }): JSX.Element {
+  return (
+    <Text wrap="truncate-end">
+      {hints.map(([key, label], index) => (
+        <Text key={key}>
+          {index === 0 ? undefined : <Text dimColor> · </Text>}
+          <Text color={CYAN}>{key}</Text>
+          {label === "" ? undefined : <Text dimColor> {label}</Text>}
+        </Text>
+      ))}
+    </Text>
+  );
 }
 
 export function TerminalSurface({
@@ -448,11 +417,9 @@ export function TerminalSurface({
 }: {
   readonly state: TerminalState;
   readonly onAction: (action: string) => void;
-  readonly viewport?: Viewport;
+  readonly viewport: Viewport;
 }): JSX.Element {
-  const measured = useWindowSize();
-  const columns = Math.max(24, viewport?.columns ?? measured.columns);
-  const rows = Math.max(6, viewport?.rows ?? measured.rows);
+  const { columns, rows } = viewport;
   useInput(
     (input, key) => {
       const letter = input.toLowerCase();
@@ -477,18 +444,23 @@ export function TerminalSurface({
     { isActive: process.stdin.isTTY === true },
   );
 
+  if (columns < 48 || rows < 8) {
+    return (
+      <Text wrap="truncate-end">
+        {columns >= 22 ? "Terminal too small · q" : "q exit · Resize"}
+      </Text>
+    );
+  }
+
   const width = Math.min(columns, MAX_COLUMN);
-  const textWidth = Math.max(8, width - GUTTER);
-  const snapshot = state.snapshot;
-  const selectedIndex =
-    state.selectedId === undefined
-      ? -1
-      : snapshot.rows.findIndex((row) => row.id === state.selectedId);
+  const textWidth = width - GUTTER;
+  const { snapshot } = state;
+  const selectedIndex = snapshot.rows.findIndex((row) => row.id === state.selectedId);
   const selected = snapshot.rows[selectedIndex];
   const track = selected === undefined ? undefined : captionTrack(selected, state.original);
   const settled = snapshot.rows.filter((row) => row.final);
-  const speaking = snapshot.rows.at(-1)?.final === false ? snapshot.rows.at(-1) : undefined;
-  const liveRows = speaking === undefined ? settled : [...settled, speaking];
+  const latest = snapshot.rows.at(-1);
+  const liveRows = latest?.final === false ? [...settled, latest] : settled;
   const counters = sessionCounters(snapshot, width < 60);
   const status = statusLabel(snapshot.status);
   const failed = snapshot.status === "failed";
@@ -497,49 +469,91 @@ export function TerminalSurface({
     state.translation === undefined
       ? "urbuddy · experimental"
       : `urbuddy · ${state.translation.source} → ${state.translation.target} · experimental`;
-  const statusText = `${selected === undefined ? "live" : "history"} · ${status}`;
-  const statusWidth = displayWidth(statusText);
-  const stacked = displayWidth(brandText) + statusWidth + 1 > width;
-  const controlRows = 1;
+  const statusText = `${state.history ? "history" : "live"} · ${status}`;
+  const stacked = displayWidth(brandText) + displayWidth(statusText) + 1 > width;
   const headingRows = stacked ? 2 : 1;
-  const latest = liveRows.at(-1);
+  const splitControls = state.history && rows > 8;
+  const controlRows = splitControls ? 2 : 1;
   const bodyMinimum =
-    selected !== undefined || (latest !== undefined && translationMarker(latest)) ? 2 : 1;
-  const counterRows =
-    counters.length === 0
-      ? 0
-      : Math.min(
-          wrappedLines(counters.join(" · "), width),
-          rows - headingRows - controlRows - bodyMinimum,
-        );
-  const remaining = rows - headingRows - controlRows - bodyMinimum - counterRows;
-  const showExpired = state.expired && remaining > 0;
-  const extraRows = remaining - Number(showExpired);
-  const diagnostics = state.diagnostics
+    selected !== undefined ? 3 : latest !== undefined && translationMarker(latest) ? 2 : 1;
+  let spare = rows - headingRows - controlRows - bodyMinimum;
+  const counterRows = Math.min(
+    spare,
+    counters.length === 0 ? 0 : wrappedLines(counters.join(" · "), width),
+  );
+  spare -= counterRows;
+
+  const lastFailure = snapshot.rows.findLast(
+    (row) => row.translation.state === "failed",
+  )?.translation;
+  const details = [
+    ...(lastFailure?.state === "failed"
+      ? [`Translation failed: ${captionText(lastFailure.reason)}`]
+      : []),
+    ...(snapshot.lastGap === undefined ? [] : [captionText(snapshot.lastGap)]),
+    ...(snapshot.detail === undefined ? [] : [captionText(snapshot.detail)]),
+  ];
+  const diagnostics = state.diagnostics && spare > 0;
+  const visibleDetails = diagnostics ? details.slice(0, rows === 8 ? 0 : spare - 1) : [];
+  if (diagnostics) spare -= 1 + visibleDetails.length;
+  const detailsClipped =
+    visibleDetails.length < details.length ||
+    visibleDetails.some((line) => displayWidth(line) > width);
+
+  const firstNotice = state.notices[0];
+  const fullDisclosure = state.notices.map((notice) => notice.full);
+  const disclosureRows = fullDisclosure.reduce(
+    (sum, notice) => sum + wrappedLines(notice, width),
+    0,
+  );
+  const showFullDisclosure = diagnostics && disclosureRows <= spare;
+  const notices = showFullDisclosure
+    ? fullDisclosure
+    : spare > 0 && firstNotice !== undefined
+      ? [
+          state.notices.length === 1 && displayWidth(firstNotice.compact) <= width
+            ? firstNotice.compact
+            : "Disclosure · full text on exit",
+        ]
+      : [];
+  const noticeRows = showFullDisclosure ? disclosureRows : notices.length;
+  const bodyBudget = bodyMinimum + spare - noticeRows;
+  const conversation = state.history
+    ? undefined
+    : selectBlocks(liveRows, state.original, textWidth, bodyBudget);
+  const globalHints: readonly ControlHint[] = state.history
     ? [
-        `${snapshot.gaps} source gap${snapshot.gaps === 1 ? "" : "s"} · ${snapshot.dropped} history rows expired`,
-        ...(snapshot.lastGap === undefined ? [] : [captionText(snapshot.lastGap)]),
-        ...(snapshot.detail === undefined ? [] : [captionText(snapshot.detail)]),
-      ].slice(0, rows <= 8 ? Math.min(extraRows, 1) : extraRows)
-    : [];
-  const firstNotice = state.notices[0]?.compact;
-  const compactNotice =
-    firstNotice === undefined
-      ? undefined
-      : state.notices.length > 1 || displayWidth(firstNotice) > width
-        ? "Disclosures above session"
-        : firstNotice;
-  const notice = extraRows > diagnostics.length ? compactNotice : undefined;
-  const headerRows = headingRows + counterRows + Number(showExpired);
-  const noticeRows = Number(notice !== undefined);
-  const diagnosticRows = diagnostics.length;
-  const afterDiagnostics = rows - headerRows - noticeRows - diagnosticRows - controlRows;
-  const conversation = selectBlocks(liveRows, state.original, textWidth, afterDiagnostics);
+        ["Esc", "live"],
+        ["D", width >= 60 ? "diagnostics" : "diag"],
+        ["q", exitLabel],
+      ]
+    : [
+        ["h", "history"],
+        ["O", width >= 60 ? "original" : ""],
+        ["D", width >= 60 ? "diagnostics" : "diag"],
+        ["q", exitLabel],
+      ];
+  const historyHints: readonly ControlHint[] = splitControls
+    ? [
+        ["↑↓", "select"],
+        ["PgUp/PgDn", "page"],
+        ["O", "original"],
+      ]
+    : [
+        ["↑↓", ""],
+        ["PgUp/PgDn", ""],
+        ["O", ""],
+      ];
 
   return (
-    <Box width={columns} height={rows} flexDirection="column" alignItems="center" overflow="hidden">
-      <Box width={width} height={rows} flexDirection="column">
-        <Box flexDirection="column" height={headerRows} flexShrink={0} overflow="hidden">
+    <Box width="100%" maxHeight={rows} flexDirection="column" alignItems="center" overflow="hidden">
+      <Box width={width} flexDirection="column" flexShrink={0}>
+        <Box
+          flexDirection="column"
+          height={headingRows + counterRows}
+          flexShrink={0}
+          overflow="hidden"
+        >
           <Box flexDirection={stacked ? "column" : "row"} justifyContent="space-between">
             <Box marginRight={stacked ? 0 : 1}>
               <Text wrap="truncate-end">
@@ -556,6 +570,7 @@ export function TerminalSurface({
             <Box flexShrink={0}>
               <Text {...(failed ? { color: RED } : {})} dimColor={!failed} wrap="truncate-end">
                 {statusText}
+                {state.diagnostics && !diagnostics ? " · diag clipped" : ""}
               </Text>
             </Box>
           </Box>
@@ -564,69 +579,67 @@ export function TerminalSurface({
               {counters.join(" · ")}
             </Text>
           )}
-          {showExpired ? <Text color={AMBER}>history item expired</Text> : undefined}
         </Box>
 
-        {notice === undefined ? undefined : (
-          <Text dimColor wrap="truncate-end">
-            {notice}
-          </Text>
-        )}
+        {noticeRows > 0 ? (
+          <Box flexDirection="column" height={noticeRows} flexShrink={0} overflow="hidden">
+            {notices.map((notice) => (
+              <Text key={notice} dimColor wrap={showFullDisclosure ? "wrap" : "truncate-end"}>
+                {notice}
+              </Text>
+            ))}
+          </Box>
+        ) : undefined}
+
+        {diagnostics ? (
+          <>
+            <Text dimColor wrap="truncate-end">
+              {snapshot.gaps} source gaps · {snapshot.dropped}{" "}
+              {detailsClipped && width < 60 ? "expired" : "history rows expired"}
+              {detailsClipped ? " · detail clipped" : ""}
+            </Text>
+            {visibleDetails.map((line, index) => (
+              <Text key={index} dimColor wrap="truncate-end">
+                {line}
+              </Text>
+            ))}
+          </>
+        ) : undefined}
 
         {selected !== undefined && track !== undefined ? (
-          <Box
-            flexDirection="column"
-            height={Math.max(0, afterDiagnostics)}
-            flexShrink={0}
-            overflow="hidden"
-          >
-            <HistoryCaption
-              key={`${selected.id}:${track.label}`}
-              row={selected}
-              label={track.label}
-              text={track.text}
-              width={width}
-              height={afterDiagnostics - (afterDiagnostics >= 3 ? 2 : 1)}
-              showLabel={afterDiagnostics >= 3}
-            />
-          </Box>
+          <HistoryCaption
+            key={`${selected.id}:${state.original}:${track.label}`}
+            row={selected}
+            label={track.label}
+            text={track.text}
+            width={width}
+            height={bodyBudget - 2}
+            position={`${selectedIndex + 1}/${snapshot.rows.length}`}
+          />
+        ) : state.history ? (
+          <Text wrap="truncate-end" color={state.expired ? AMBER : CYAN}>
+            {state.expired
+              ? "History item expired · ↑↓ select or Esc live"
+              : "History · No captions yet"}
+          </Text>
         ) : (
-          <Box
-            flexDirection="column"
-            height={afterDiagnostics}
-            flexShrink={0}
-            justifyContent="flex-end"
-            overflow="hidden"
-          >
-            {conversation.rows.map((row, index) => (
+          <Box flexDirection="column" maxHeight={bodyBudget} flexShrink={0} overflow="hidden">
+            {conversation?.rows.map((row, index) => (
               <CaptionBlock
                 key={row.id}
                 row={row}
                 original={state.original}
-                truncated={conversation.truncated}
+                truncated={conversation.truncated && index === conversation.rows.length - 1}
                 margin={index < conversation.rows.length - 1}
               />
             ))}
           </Box>
         )}
 
-        {diagnostics.map((line, index) => (
-          <Text key={index} dimColor wrap="truncate-end">
-            {line}
-          </Text>
-        ))}
-
-        <Box flexDirection="column" height={controlRows} flexShrink={0} overflow="hidden">
-          <Text wrap="truncate-end">
-            {controlHints(width, exitLabel).map(([key, label], index) => (
-              <Text key={key}>
-                {index === 0 ? undefined : <Text dimColor> · </Text>}
-                <Text color={CYAN}>{key}</Text>
-                {label === "" ? undefined : <Text dimColor> {label}</Text>}
-              </Text>
-            ))}
-          </Text>
-        </Box>
+        {splitControls ? <Controls hints={historyHints} /> : undefined}
+        <Controls
+          hints={state.history && !splitControls ? [...historyHints, ...globalHints] : globalHints}
+        />
       </Box>
     </Box>
   );
@@ -643,43 +656,85 @@ export function openTerminal(
   const onAction = (action: string): void => {
     if (action === "stop") stop();
     if (action === "cancel") cancel();
-    if (action === "live") state = { ...state, selectedId: undefined, expired: false };
+    if (action === "live")
+      state = { ...state, history: false, selectedId: undefined, expired: false };
     if (action === "original") state = { ...state, original: !state.original };
     if (action === "diagnostics") state = { ...state, diagnostics: !state.diagnostics };
     if (action === "history")
       state = {
         ...state,
-        selectedId: state.selectedId ?? state.snapshot.rows.at(-1)?.id,
+        history: true,
+        selectedId: state.expired
+          ? state.snapshot.rows.at(-1)?.id
+          : (state.selectedId ?? state.snapshot.rows.at(-1)?.id),
         expired: false,
       };
     if (action === "up" || action === "down") {
       const rows = state.snapshot.rows;
       if (rows.length > 0) {
         const current =
-          state.selectedId === undefined
-            ? rows.length
+          state.selectedId === undefined || state.expired
+            ? action === "up"
+              ? rows.length
+              : -1
             : rows.findIndex((row) => row.id === state.selectedId);
         const next = Math.max(0, Math.min(rows.length - 1, current + (action === "up" ? -1 : 1)));
-        state = { ...state, selectedId: rows[next]?.id, expired: false };
+        state = { ...state, history: true, selectedId: rows[next]?.id, expired: false };
       }
     }
-    instance.rerender(<TerminalSurface state={state} onAction={onAction} />);
+    repaint();
   };
 
-  const instance = render(<TerminalSurface state={state} onAction={onAction} />, {
+  const surface = (): JSX.Element => (
+    <TerminalSurface
+      state={state}
+      onAction={onAction}
+      viewport={{ columns: process.stdout.columns ?? 0, rows: process.stdout.rows ?? 0 }}
+    />
+  );
+  const enterAlternateScreen = Buffer.from("\u001b[?1049h");
+  const homeAndErase = "\u001b[H\u001b[J";
+  const enterAtOrigin = Buffer.concat([enterAlternateScreen, Buffer.from(homeAndErase)]);
+  const stdout = new Writable({
+    write(chunk: Buffer, encoding, callback) {
+      process.stdout.write(
+        chunk.equals(enterAlternateScreen) ? enterAtOrigin : chunk,
+        encoding,
+        callback,
+      );
+    },
+  });
+  Object.defineProperties(stdout, {
+    isTTY: { get: () => process.stdout.isTTY },
+    columns: { get: () => process.stdout.columns },
+    rows: { get: () => process.stdout.rows },
+  });
+  const instance = render(surface(), {
+    stdout,
     exitOnCtrlC: false,
     patchConsole: false,
+    interactive: true,
+    alternateScreen: true,
   });
+  const repaint = (): void => instance.rerender(surface());
+  const resize = (): void => {
+    instance.clear();
+    stdout.write(homeAndErase);
+    repaint();
+  };
+  process.stdout.on("resize", resize);
   return {
     update(snapshot): void {
+      const selectedId = state.history ? (state.selectedId ?? snapshot.rows.at(-1)?.id) : undefined;
       const expired =
-        state.selectedId !== undefined && !snapshot.rows.some((row) => row.id === state.selectedId);
-      state = { ...state, snapshot, expired };
-      instance.rerender(<TerminalSurface state={state} onAction={onAction} />);
+        selectedId !== undefined && !snapshot.rows.some((row) => row.id === selectedId);
+      state = { ...state, snapshot, selectedId, expired };
+      repaint();
     },
     async close(): Promise<void> {
       if (closed) return;
       closed = true;
+      process.stdout.off("resize", resize);
       instance.unmount();
       await instance.waitUntilExit();
     },

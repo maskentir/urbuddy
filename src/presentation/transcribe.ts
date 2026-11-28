@@ -274,6 +274,7 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
         terminal = openTerminal?.(
           {
             snapshot: captions.snapshot(),
+            history: false,
             selectedId: undefined,
             original: false,
             diagnostics: false,
