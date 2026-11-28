@@ -347,14 +347,30 @@ async function runCase(name, fixture) {
 
     if (name === "q" || name === "ctrl-c") {
       assert.equal(translator.disconnected, 0);
+      await commandAndWait([8, 48], "h history · Esc live · q stop");
+      const stopped = output.length;
       command(name === "q" ? "q" : "\x03");
       await wait("translation request settled", () => translator.disconnected === 1);
-      await wait("stopped surface", () => output.includes("stopped"));
+      await wait("stopped surface", () => output.slice(stopped).includes("stopped"));
+      await wait("unavailable indicator leads a truncated row", () => {
+        const row = stripAnsi(output.slice(stopped))
+          .split("\n")
+          .filter((entry) => entry.includes("translation unavailable"))
+          .at(-1);
+        return row !== undefined && row.trimEnd().endsWith("…");
+      });
     } else {
       if (name === "provider-failure") {
         await wait("failure with source visible", () =>
           output.includes("translation failed · Hold crate"),
         );
+        await wait("failure indicator leads a truncated row", () => {
+          const row = stripAnsi(output)
+            .split("\n")
+            .filter((entry) => entry.includes("translation failed"))
+            .at(-1);
+          return row !== undefined && row.trimEnd().endsWith("…");
+        });
       } else {
         translator.release();
         await wait("delayed independent translation publication", () =>
