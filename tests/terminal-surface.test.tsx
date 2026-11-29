@@ -1,6 +1,7 @@
 import type { Caption, CaptionSnapshot } from "@modules/session/captions";
-import { displayWidth, TerminalSurface, type TerminalState } from "@presentation/terminal";
-import { renderToString } from "ink";
+import { createTerminalFrame, type TerminalState } from "@presentation/terminal-surface";
+import { Text, renderToString } from "ink";
+import { render as renderInteractive } from "ink-testing-library";
 import { describe, expect, test, vi } from "vitest";
 
 type Translation =
@@ -44,14 +45,15 @@ interface View {
 }
 
 function render(state: TerminalState, viewport: View): View {
-  const output = renderToString(
-    <TerminalSurface state={state} onAction={vi.fn()} viewport={viewport} />,
-    { columns: viewport.columns },
-  );
+  const output = renderToString(createTerminalFrame(state, viewport, vi.fn()), {
+    columns: viewport.columns,
+  });
   const lines = output.split("\n");
   expect(lines.length).toBeLessThanOrEqual(viewport.rows);
   for (const line of lines) {
-    expect(displayWidth(line)).toBeLessThanOrEqual(viewport.columns);
+    expect(
+      renderToString(<Text wrap="truncate-end">{line}</Text>, { columns: viewport.columns }),
+    ).toBe(line);
   }
   return { ...viewport, lines };
 }
@@ -119,6 +121,74 @@ describe("production terminal surface", () => {
     expect(content).toBeGreaterThan(0);
     expect(view.lines[content + 1]).toContain("Lines 1-1/1");
     expect(view.lines.slice(content + 2, content + 5).join(" ")).toContain("q exit");
+  });
+
+  test("keeps selected failure and uncertainty readable in constrained History", () => {
+    const retained = Array.from({ length: 119 }, (_, index) =>
+      row(String(index), "Earlier", { state: "committed", text: "Earlier", uncertain: false }),
+    );
+    for (const [translation, marker] of [
+      [{ state: "failed", reason: "provider-failed" }, /original · failed/i],
+      [{ state: "committed", text: "Selected", uncertain: true }, /translation · uncertain/i],
+    ] satisfies readonly [Translation, RegExp][]) {
+      const selected = row("last", "Selected", translation);
+      const view = render(
+        makeState(makeSnapshot([...retained, selected]), { selectedId: selected.id }),
+        { columns: 48, rows: 8, lines: [] },
+      );
+      expect(view.lines.find((line) => line.includes("History · 120/120"))).toMatch(marker);
+      expect(view.lines.join("\n")).toContain("Selected");
+    }
+  });
+
+  test("chooses captions using Ink's grapheme wrapping", () => {
+    const text = "👩‍💻 ".repeat(36).trimEnd();
+    const view = render(
+      makeState(
+        makeSnapshot([
+          row("earlier", "Earlier caption", {
+            state: "committed",
+            text: "Earlier caption",
+            uncertain: false,
+          }),
+          row("latest", text, { state: "committed", text, uncertain: false }),
+        ]),
+      ),
+      { columns: 48, rows: 8, lines: [] },
+    );
+    const live = view.lines.join("\n");
+    expect(live).toContain("Earlier caption");
+    expect(live.match(/👩‍💻/gu)).toHaveLength(36);
+  });
+
+  test("routes pages only to History and keeps session commands available", async () => {
+    const viewport = { columns: 48, rows: 8, lines: [] };
+    const snapshot = makeSnapshot([
+      row("one", LONG_SOURCE, { state: "committed", text: LONG_TRANSLATION, uncertain: false }),
+    ]);
+    const actions = vi.fn();
+    const ui = renderInteractive(createTerminalFrame(makeState(snapshot), viewport, actions));
+    try {
+      ui.stdin.write("\u001b[6~");
+      ui.stdin.write("H");
+      await vi.waitFor(() => expect(actions.mock.calls).toEqual([["history"]]));
+      ui.rerender(
+        createTerminalFrame(makeState(snapshot, { selectedId: "one" }), viewport, actions),
+      );
+      expect(ui.lastFrame()).toMatch(/Lines 1-/);
+
+      ui.stdin.write("\t");
+      ui.stdin.write("\u001b[6~");
+      await vi.waitFor(() => expect(ui.lastFrame()).toMatch(/Lines [2-9]-/));
+      expect(ui.lastFrame()).toContain("History · 1/1 · translation");
+
+      ui.stdin.write("\u001b[5~");
+      await vi.waitFor(() => expect(ui.lastFrame()).toMatch(/Lines 1-/));
+      ui.stdin.write("\u001b");
+      await vi.waitFor(() => expect(actions.mock.calls).toEqual([["history"], ["live"]]));
+    } finally {
+      ui.unmount();
+    }
   });
 
   test("uses a real smaller viewport with exit controls", () => {

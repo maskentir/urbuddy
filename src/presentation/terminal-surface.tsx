@@ -1,0 +1,627 @@
+import type { Caption, CaptionSnapshot } from "@modules/session/captions";
+import { stripFormatting } from "@platform/output";
+import { Box, Text, renderToString, useInput, useStdin, type Key } from "ink";
+import { useState, type JSX } from "react";
+
+import { ScrollViewport } from "./terminal-scroll.js";
+
+const MINT = "#7EE2C0";
+const CYAN = "#74C7EC";
+const AMBER = "#DFA43A";
+const RED = "#E2686F";
+const MAX_COLUMN = 96;
+const GUTTER = 8;
+
+interface TerminalTranslation {
+  readonly source: string;
+  readonly target: string;
+}
+
+export interface Disclosure {
+  readonly full: string;
+  readonly compact: string;
+}
+
+export interface TerminalState {
+  readonly snapshot: CaptionSnapshot;
+  readonly history: boolean;
+  readonly selectedId: string | undefined;
+  readonly original: boolean;
+  readonly diagnostics: boolean;
+  readonly expired: boolean;
+  readonly notices: readonly Disclosure[];
+  readonly translation: TerminalTranslation | undefined;
+}
+
+interface Viewport {
+  readonly columns: number;
+  readonly rows: number;
+}
+
+interface Marker {
+  readonly label: string;
+  readonly compact: string;
+  readonly color: string;
+}
+
+function captionText(text: string): string {
+  return stripFormatting(text.replace(/[\t\r\n]+/g, " "));
+}
+
+function elapsed(atMs: number): string {
+  const seconds = Math.max(0, Math.floor(atMs / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `+${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function statusLabel(status: CaptionSnapshot["status"]): string {
+  switch (status) {
+    case "starting":
+      return "starting";
+    case "running":
+      return "listening";
+    case "settling":
+      return "finishing";
+    case "completed":
+      return "completed review";
+    case "stopped":
+      return "stopped";
+    case "failed":
+      return "failed";
+  }
+}
+
+function translationMarker(row: Caption): Marker | undefined {
+  switch (row.translation.state) {
+    case "committed":
+      return row.translation.uncertain
+        ? { label: "coverage uncertain", compact: "uncertain", color: AMBER }
+        : undefined;
+    case "provisional":
+      return {
+        label: row.translation.uncertain ? "provisional · coverage uncertain" : "provisional",
+        compact: row.translation.uncertain ? "uncertain" : "provisional",
+        color: AMBER,
+      };
+    case "failed":
+      return {
+        label: `translation failed: ${captionText(row.translation.reason)}`,
+        compact: "failed",
+        color: RED,
+      };
+    case "superseded":
+      return { label: "translation superseded", compact: "superseded", color: AMBER };
+    case "pending":
+      return row.final
+        ? { label: "translation pending", compact: "pending", color: AMBER }
+        : undefined;
+    case "unavailable":
+      return row.final
+        ? { label: "translation unavailable", compact: "unavailable", color: AMBER }
+        : undefined;
+  }
+}
+
+function sessionCounters(snapshot: CaptionSnapshot, compact: boolean): string[] {
+  const counters: string[] = [];
+  if (snapshot.gaps > 0) {
+    counters.push(`${snapshot.gaps} gap${snapshot.gaps === 1 ? "" : "s"}`);
+  }
+  if (snapshot.dropped > 0) {
+    counters.push(`${snapshot.dropped} expired`);
+  }
+  const failed = snapshot.rows.filter((row) => row.translation.state === "failed").length;
+  if (failed > 0) {
+    counters.push(`${failed} ${compact ? "failed" : "failed translation"}`);
+  }
+  const uncertain = snapshot.rows.filter(
+    (row) => row.translation.state === "committed" && row.translation.uncertain,
+  ).length;
+  if (uncertain > 0) {
+    counters.push(`${uncertain} ${compact ? "uncertain" : "coverage uncertain"}`);
+  }
+  const untranslated = snapshot.rows.filter(
+    (row) =>
+      row.final && (row.translation.state === "unavailable" || row.translation.state === "pending"),
+  ).length;
+  if (untranslated > 0) {
+    counters.push(`${untranslated} untranslated`);
+  }
+  const superseded = snapshot.rows.filter((row) => row.translation.state === "superseded").length;
+  if (superseded > 0) {
+    counters.push(`${superseded} superseded`);
+  }
+  return counters;
+}
+
+function captionTrack(
+  row: Caption,
+  original: boolean,
+): { label: "original" | "translation"; text: string } {
+  if (
+    !original &&
+    (row.translation.state === "committed" || row.translation.state === "provisional")
+  ) {
+    return { label: "translation", text: captionText(row.translation.text) };
+  }
+  return { label: "original", text: captionText(row.text) };
+}
+
+interface Conversation {
+  readonly rows: readonly Caption[];
+  readonly truncated: boolean;
+}
+
+function selectBlocks(
+  rows: readonly Caption[],
+  original: boolean,
+  textWidth: number,
+  budget: number,
+): Conversation {
+  const selected: Caption[] = [];
+  let remaining = budget;
+  let truncated = false;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row === undefined) break;
+    const height =
+      inkRows(captionTrack(row, original).text + (row.final ? "" : " …"), textWidth) +
+      Number(translationMarker(row) !== undefined) +
+      Number(selected.length > 0);
+    if (height > remaining) {
+      const previewHeight = 1 + Number(translationMarker(row) !== undefined);
+      if (selected.length > 0 || previewHeight > remaining) break;
+      truncated = true;
+      remaining -= previewHeight;
+    } else {
+      remaining -= height;
+    }
+    selected.unshift(row);
+  }
+  return { rows: selected, truncated };
+}
+
+function CaptionBlock({
+  row,
+  original,
+  truncated,
+  margin,
+}: {
+  readonly row: Caption;
+  readonly original: boolean;
+  readonly truncated: boolean;
+  readonly margin: boolean;
+}): JSX.Element {
+  const track = captionTrack(row, original);
+  const marker = translationMarker(row);
+  return (
+    <Box flexDirection="column" {...(margin ? { marginBottom: 1 } : {})} flexShrink={0}>
+      <Box flexShrink={0}>
+        <Box width={GUTTER} flexShrink={0}>
+          <Text dimColor>{elapsed(row.atMs)}</Text>
+        </Box>
+        <Box flexDirection="column" flexGrow={1}>
+          <Text
+            {...(track.label === "translation" ? { color: MINT } : {})}
+            dimColor={!row.final}
+            wrap={truncated ? "truncate-end" : "wrap"}
+          >
+            {track.text}
+            {row.final ? "" : " …"}
+          </Text>
+          {marker === undefined ? undefined : (
+            <Text color={marker.color} wrap="truncate-end">
+              {marker.label}
+            </Text>
+          )}
+        </Box>
+      </Box>
+    </Box>
+  );
+}
+
+type ControlHint = readonly [key: string, label: string];
+
+function KeyboardHints({ hints }: { readonly hints: readonly ControlHint[] }): JSX.Element {
+  return (
+    <Text wrap="truncate-end">
+      {hints.map(([key, label], index) => (
+        <Text key={key}>
+          {index === 0 ? undefined : <Text dimColor> · </Text>}
+          <Text color={CYAN}>{key}</Text>
+          {label === "" ? undefined : <Text dimColor> {label}</Text>}
+        </Text>
+      ))}
+    </Text>
+  );
+}
+
+function LiveView({
+  conversation,
+  original,
+  rows,
+}: {
+  readonly conversation: Conversation;
+  readonly original: boolean;
+  readonly rows: number;
+}): JSX.Element {
+  return (
+    <Box flexDirection="column" maxHeight={rows} flexShrink={0} overflow="hidden">
+      {conversation.rows.map((row, index) => (
+        <CaptionBlock
+          key={row.id}
+          row={row}
+          original={original}
+          truncated={conversation.truncated && index === conversation.rows.length - 1}
+          margin={index < conversation.rows.length - 1}
+        />
+      ))}
+    </Box>
+  );
+}
+
+function HistoryView({
+  row,
+  track,
+  width,
+  rows,
+  lineCount,
+  position,
+}: {
+  readonly row: Caption;
+  readonly track: ReturnType<typeof captionTrack>;
+  readonly width: number;
+  readonly rows: number;
+  readonly lineCount: number;
+  readonly position: string;
+}): JSX.Element {
+  const [offset, setOffset] = useState(0);
+  const marker = translationMarker(row);
+  return (
+    <>
+      <Text wrap="truncate-end">
+        <Text color={CYAN}>
+          History · {position} · {track.label}
+        </Text>
+        {marker === undefined ? (
+          <Text dimColor> · {elapsed(row.atMs)}</Text>
+        ) : (
+          <Text color={marker.color}> · {width < 60 ? marker.compact : marker.label}</Text>
+        )}
+      </Text>
+      <Box marginLeft={GUTTER} flexDirection="column" flexShrink={0}>
+        <ScrollViewport
+          key={`${width}:${rows}:${lineCount}`}
+          columns={width - GUTTER}
+          rows={rows}
+          lineCount={lineCount}
+          offset={offset}
+          setOffset={setOffset}
+        >
+          <Text wrap="wrap">{track.text}</Text>
+        </ScrollViewport>
+      </Box>
+    </>
+  );
+}
+
+function inkRows(text: string, columns: number): number {
+  return renderToString(<Text wrap="wrap">{text}</Text>, { columns }).split("\n").length;
+}
+
+function sessionDetails(snapshot: CaptionSnapshot): string[] {
+  const lastFailure = snapshot.rows.findLast(
+    (row) => row.translation.state === "failed",
+  )?.translation;
+  return [
+    ...(lastFailure?.state === "failed"
+      ? [`Translation failed: ${captionText(lastFailure.reason)}`]
+      : []),
+    ...(snapshot.lastGap === undefined ? [] : [captionText(snapshot.lastGap)]),
+    ...(snapshot.detail === undefined ? [] : [captionText(snapshot.detail)]),
+  ];
+}
+
+function planLayout(state: TerminalState, viewport: Viewport) {
+  const { snapshot } = state;
+  const { rows } = viewport;
+  const width = Math.min(viewport.columns, MAX_COLUMN);
+  const textWidth = width - GUTTER;
+  const selectedIndex = snapshot.rows.findIndex((row) => row.id === state.selectedId);
+  const selected = snapshot.rows[selectedIndex];
+  const latest = snapshot.rows.at(-1);
+  const brand =
+    state.translation === undefined
+      ? " · experimental"
+      : ` · ${state.translation.source} → ${state.translation.target} · experimental`;
+  const status = `${state.history ? "history" : "live"} · ${statusLabel(snapshot.status)}`;
+  const stacked = inkRows(`urbuddy${brand} ${status}`, width) > 1;
+  const splitControls = state.history && rows > 8;
+  const minimumBody =
+    selected !== undefined ? 3 : latest !== undefined && translationMarker(latest) ? 2 : 1;
+  let spare = rows - (stacked ? 2 : 1) - (splitControls ? 2 : 1) - minimumBody;
+
+  const counters = sessionCounters(snapshot, width < 60).join(" · ");
+  const counterRows = counters === "" ? 0 : Math.min(spare, inkRows(counters, width));
+  spare -= counterRows;
+
+  const diagnostics = state.diagnostics && spare > 0;
+  const details = diagnostics ? sessionDetails(snapshot) : [];
+  const visibleDetails = diagnostics ? details.slice(0, rows === 8 ? 0 : spare - 1) : [];
+  if (diagnostics) spare -= 1 + visibleDetails.length;
+  const detailsClipped =
+    visibleDetails.length < details.length ||
+    visibleDetails.some((detail) => inkRows(detail, width) > 1);
+
+  const firstNotice = state.notices[0];
+  let notices: readonly string[] = [];
+  let noticeRows = 0;
+  let fullDisclosure = false;
+  if (spare > 0 && firstNotice !== undefined) {
+    const full = state.notices.map((notice) => notice.full);
+    const fullRows = diagnostics ? full.reduce((sum, line) => sum + inkRows(line, width), 0) : 0;
+    fullDisclosure = diagnostics && fullRows <= spare;
+    notices = fullDisclosure
+      ? full
+      : [
+          state.notices.length === 1 && inkRows(firstNotice.compact, width) === 1
+            ? firstNotice.compact
+            : "Disclosure · full text on exit",
+        ];
+    noticeRows = fullDisclosure ? fullRows : 1;
+  }
+  const bodyRows = minimumBody + spare - noticeRows;
+
+  const track = selected === undefined ? undefined : captionTrack(selected, state.original);
+  const settled = snapshot.rows.filter((row) => row.final);
+  const liveRows = latest?.final === false ? [...settled, latest] : settled;
+  return {
+    width,
+    rows,
+    brand,
+    status,
+    stacked,
+    splitControls,
+    counters,
+    counterRows,
+    bodyRows,
+    details: diagnostics ? { visible: visibleDetails, clipped: detailsClipped } : undefined,
+    notices,
+    fullDisclosure,
+    history:
+      selected !== undefined && track !== undefined
+        ? {
+            row: selected,
+            track,
+            lineCount: inkRows(track.text, textWidth),
+            position: `${selectedIndex + 1}/${snapshot.rows.length}`,
+          }
+        : undefined,
+    conversation: state.history
+      ? undefined
+      : selectBlocks(liveRows, state.original, textWidth, bodyRows),
+  };
+}
+
+type Layout = ReturnType<typeof planLayout>;
+
+function SessionHeader({
+  layout,
+  state,
+}: {
+  readonly layout: Layout;
+  readonly state: TerminalState;
+}): JSX.Element {
+  const failed = state.snapshot.status === "failed";
+  return (
+    <Box flexDirection="column" flexShrink={0}>
+      <Box flexDirection={layout.stacked ? "column" : "row"} justifyContent="space-between">
+        <Box marginRight={layout.stacked ? 0 : 1}>
+          <Text wrap="truncate-end">
+            <Text bold color={MINT}>
+              urbuddy
+            </Text>
+            <Text dimColor>{layout.brand}</Text>
+          </Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text {...(failed ? { color: RED } : {})} dimColor={!failed} wrap="truncate-end">
+            {layout.status}
+            {state.diagnostics && layout.details === undefined ? " · diag clipped" : ""}
+          </Text>
+        </Box>
+      </Box>
+      {layout.counterRows === 0 ? undefined : (
+        <Box maxHeight={layout.counterRows} flexShrink={0} overflow="hidden">
+          <Text dimColor wrap="wrap">
+            {layout.counters}
+          </Text>
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+function SessionNotices({
+  layout,
+  snapshot,
+}: {
+  readonly layout: Layout;
+  readonly snapshot: CaptionSnapshot;
+}): JSX.Element {
+  return (
+    <>
+      {layout.notices.map((notice) => (
+        <Text key={notice} dimColor wrap={layout.fullDisclosure ? "wrap" : "truncate-end"}>
+          {notice}
+        </Text>
+      ))}
+      {layout.details === undefined ? undefined : (
+        <>
+          <Text dimColor wrap="truncate-end">
+            {snapshot.gaps} source gaps · {snapshot.dropped}{" "}
+            {layout.details.clipped && layout.width < 60 ? "expired" : "history rows expired"}
+            {layout.details.clipped ? " · detail clipped" : ""}
+          </Text>
+          {layout.details.visible.map((detail, index) => (
+            <Text key={index} dimColor wrap="truncate-end">
+              {detail}
+            </Text>
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
+function SessionControls({
+  history,
+  layout,
+  exitLabel,
+}: {
+  readonly history: boolean;
+  readonly layout: Layout;
+  readonly exitLabel: string;
+}): JSX.Element {
+  const compact = layout.width < 60;
+  const diagnostics = compact ? "diag" : "diagnostics";
+  if (!history) {
+    return (
+      <KeyboardHints
+        hints={[
+          ["h", "history"],
+          ["O", compact ? "" : "original"],
+          ["D", diagnostics],
+          ["q", exitLabel],
+        ]}
+      />
+    );
+  }
+  const global: readonly ControlHint[] = [
+    ["Esc", "live"],
+    ["D", diagnostics],
+    ["q", exitLabel],
+  ];
+  if (!layout.splitControls) {
+    return <KeyboardHints hints={[["↑↓", ""], ["PgUp/PgDn", ""], ["O", ""], ...global]} />;
+  }
+  return (
+    <>
+      <KeyboardHints
+        hints={[
+          ["↑↓", "select"],
+          ["PgUp/PgDn", "page"],
+          ["O", "original"],
+        ]}
+      />
+      <KeyboardHints hints={global} />
+    </>
+  );
+}
+
+export type TerminalAction =
+  "cancel" | "stop" | "live" | "history" | "original" | "diagnostics" | "up" | "down";
+type DispatchAction = (action: TerminalAction) => void;
+
+function terminalAction(input: string, key: Key): TerminalAction | undefined {
+  const letter = input.toLowerCase();
+  if (key.eventType === "release") return undefined;
+  if (key.ctrl) return letter === "c" ? "cancel" : undefined;
+  if (key.meta || key.super || key.hyper) return undefined;
+  if (key.escape) return "live";
+  if (key.upArrow) return "up";
+  if (key.downArrow) return "down";
+  switch (letter) {
+    case "q":
+      return "stop";
+    case "h":
+      return "history";
+    case "o":
+      return "original";
+    case "d":
+      return "diagnostics";
+    default:
+      return undefined;
+  }
+}
+
+function TerminalApp({
+  state,
+  layout,
+  onAction,
+  columns,
+}: {
+  readonly state: TerminalState;
+  readonly layout: Layout | undefined;
+  readonly onAction: DispatchAction;
+  readonly columns: number;
+}): JSX.Element {
+  const { isRawModeSupported } = useStdin();
+  useInput(
+    (input, key) => {
+      const action = terminalAction(input, key);
+      if (action !== undefined) onAction(action);
+    },
+    { isActive: isRawModeSupported },
+  );
+
+  if (layout === undefined) {
+    return (
+      <Text wrap="truncate-end">
+        {columns >= 22 ? "Terminal too small · q" : "q exit · Resize"}
+      </Text>
+    );
+  }
+  const { history } = layout;
+  return (
+    <Box
+      width="100%"
+      maxHeight={layout.rows}
+      flexDirection="column"
+      alignItems="center"
+      overflow="hidden"
+    >
+      <Box width={layout.width} flexDirection="column" flexShrink={0}>
+        <SessionHeader layout={layout} state={state} />
+        <SessionNotices layout={layout} snapshot={state.snapshot} />
+        {history !== undefined ? (
+          <HistoryView
+            key={`${history.row.id}:${state.original}:${history.track.label}`}
+            {...history}
+            width={layout.width}
+            rows={layout.bodyRows - 2}
+          />
+        ) : layout.conversation !== undefined ? (
+          <LiveView
+            conversation={layout.conversation}
+            original={state.original}
+            rows={layout.bodyRows}
+          />
+        ) : (
+          <Text wrap="truncate-end" color={state.expired ? AMBER : CYAN}>
+            {state.expired
+              ? "History item expired · ↑↓ select or Esc live"
+              : "History · No captions yet"}
+          </Text>
+        )}
+        <SessionControls
+          history={state.history}
+          layout={layout}
+          exitLabel={state.snapshot.status === "completed" ? "exit" : "stop"}
+        />
+      </Box>
+    </Box>
+  );
+}
+
+export function createTerminalFrame(
+  state: TerminalState,
+  viewport: Viewport,
+  onAction: DispatchAction,
+): JSX.Element {
+  const layout =
+    viewport.columns < 48 || viewport.rows < 8 ? undefined : planLayout(state, viewport);
+  return (
+    <TerminalApp state={state} columns={viewport.columns} layout={layout} onAction={onAction} />
+  );
+}

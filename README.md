@@ -257,6 +257,84 @@ remains in the shell after the alternate screen closes. Routine
 operational logs go to stderr after Ink teardown. Milestone 4 semantic
 qualification and Milestone 5 human validation remain open.
 
+### Ink engineering conventions
+
+Use the Ink release pinned in `package.json`. Compose `TerminalApp` from
+the session header, notices, keyboard hints, and Live or History.
+Completed Review reuses both views. Presentation receives session
+snapshots and emits semantic actions. Providers, translation scheduling,
+and authorization stay with the application.
+[Ink API](https://github.com/vadimdemedes/ink/blob/v8.0.0/readme.md) ·
+[Examples](https://github.com/vadimdemedes/ink/tree/v8.0.0/examples) ·
+[Public exports](https://github.com/vadimdemedes/ink/blob/v8.0.0/src/index.ts)
+
+- **Layout and first paint.** Let `Box` handle flex sizing, alignment, and
+  clipping. Let `Text` wrap and truncate. Before committing the live
+  tree, `renderToString` measures the rows that Ink wraps at the target
+  width. Ink exports no pre-layout text counter, and `useBoxMetrics`
+  reports zero before layout. This keeps first-frame selection and page
+  ranges accurate. Cover joined emoji, wide text, and immediate History
+  in component and compiled PTY tests.
+- **Viewport priorities.** Urbuddy chooses the newest readable caption
+  window and reserves space for essential controls, state, and a preview.
+  Yoga provides geometric constraints. The application chooses which
+  content remains visible. Assert oversized partials, selected-item
+  degradation, and the combined 48 × 8 viewport.
+- **Scrolling.** `ScrollViewport` measures the unpadded clipping box and
+  separate natural-height content with `useBoxMetrics`. Keep the content
+  at `flexShrink={0}` and apply `contentOffsetY` to the box with
+  `overflow="hidden"`. Clamp to `max(0, content.height - viewport.clientHeight)`.
+  Use the preflight measurement until `hasMeasured` is true.
+  Urbuddy owns page keys, ranges, and selection and language resets.
+  Test short content, final lines, repeated resize, and stable selection.
+  `measureElement` is available for one-time post-layout measurement.
+  [Ink scroll example](https://github.com/vadimdemedes/ink/blob/v8.0.0/examples/scroll/scroll.tsx)
+- **Input and focus.** Use `useInput` with `isActive`. Use `useStdin` to
+  detect raw-input support. Dispatch semantic session actions separately
+  from page movement. Tab leaves the current History selection intact
+  because the surface has one active interaction. If future controls
+  need separate focus, use `useFocus` with stable IDs and
+  `useFocusManager`, and test keyboard ownership with
+  [ink-testing-library](https://github.com/vadimdemedes/ink-testing-library).
+- **Resize and screen ownership.** Ink's `render` owns the alternate
+  screen and restores it through `unmount` and `waitUntilExit`. Retain the
+  TTY stdout adapter and single resize listener. Ink's TTY resize
+  listener can paint the old tree before `useWindowSize` updates the row
+  budget. Retain cursor-home and erase within the alternate screen.
+  In tmux the native switch alone could inherit the shell cursor, and
+  `useCursor` is relative to the Ink output region. A replacement must
+  reproduce the compiled PTY containment and no-scroll checks on
+  repeated resize plus tmux launch over shell output and restoration.
+- **Output and teardown.** Route quit and cancellation through the
+  existing session lifecycle, then let Ink tear down. `useApp().exit()`
+  exits the renderer without settling the application's session.
+  `useStdout` and `useStderr` can write around Ink's frame. Keep the
+  disclosure on preflight output and operational logs after teardown.
+  Verify that provider settlement, exit codes, and shell output are
+  preserved in the compiled smoke.
+
+| Surface                                 | Composition                                                                                                                                  |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Live and Completed Review               | Urbuddy caption views, status, and controls over native `Box` and `Text`.                                                                    |
+| History and Diagnostics                 | Reuse Urbuddy selection, the measured viewport, and the session notice and diagnostics area.                                                 |
+| Future Catch Up and Understand          | Reuse the reading column and measured viewport for application-supplied content.                                                             |
+| Future Respond                          | Reuse the reading column and action hints. Evaluate optional `TextInput` for editing.                                                        |
+| Future preferences and authorization    | Native layout and focus, with Urbuddy-owned policy and disclosures. Evaluate `Select`, `MultiSelect`, or `ConfirmInput` for a concrete form. |
+| Future vocabulary and adaptive learning | Native layout with Urbuddy-owned content and progress. Evaluate widgets when an actual interaction requires them.                            |
+
+`@inkjs/ui` 2.0.0 declares Ink `>=5`, which admits the pinned Ink 8.
+Its development setup uses Ink 5 and React 18, and it declares no React
+peer range. Compatibility with React 19.3.1 needs runtime verification.
+It adds Chalk, Figures, Deepmerge, and cli-spinners. Its theme provider
+allows overrides, and interactive widgets offer disabled input. Verify
+keyboard routing, focus, resize, and teardown for any widget on the
+pinned pair before seeking adoption approval. Keep current status labels
+in native `Text`. Consider `Badge`, `StatusMessage`, or `Alert` when a
+specific flow benefits. Use `Spinner` and `ProgressBar` only with actual
+pending work or measurable progress.
+[Ink UI components](https://github.com/vadimdemedes/ink-ui) ·
+[Published manifest](https://registry.npmjs.org/@inkjs%2fui/2.0.0)
+
 ### Founder walkthrough
 
 `pnpm terminal:walkthrough` starts a local speech loopback and a local
@@ -267,10 +345,12 @@ drive the surface yourself. No provider request is made and no audio leaves
 the machine. The session streams two utterances, then holds a completed
 review until you press Q.
 
-In the review, press H, then Up to select the first caption. Resize the
-terminal to about 60 columns and page with Page Up and Page Down to read a
-long caption end to end. Press O for the original text, D for diagnostics,
-and Esc to return to the live view.
+In completed review, press H once to inspect the latest caption and its
+line range. Press Up to select the first caption and narrow the terminal
+to about 60 columns. Use Page Up and Page Down to inspect it end to end.
+Press O to start the other language track at its first line. Resize back
+to a wide terminal and check that History retains the selected caption.
+Press D for diagnostics, Esc for Live, and Q to restore the shell.
 
 Available profiles: `development`, `simulation`, `evaluation`,
 `personal`, `offline`. Forbidden grants return `CONFIG_INVALID` (exit
