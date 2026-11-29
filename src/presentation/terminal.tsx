@@ -1,6 +1,12 @@
 import { Writable } from "node:stream";
 
 import type { CaptionSnapshot } from "@modules/session/captions";
+import {
+  catchUpPosition,
+  catchUpSource,
+  retainCatchUp,
+  type CatchUpSession,
+} from "@modules/session/catch-up";
 import { render } from "ink";
 import type { JSX } from "react";
 
@@ -8,6 +14,7 @@ import {
   createCaptionRowMeasure,
   createTerminalFrame,
   type TerminalAction,
+  type TerminalCatchUp,
   type TerminalState,
 } from "./terminal-surface.js";
 
@@ -22,12 +29,100 @@ export function openTerminal(
   initial: TerminalState,
   stop: () => void,
   cancel: () => void,
+  catchUp?: CatchUpSession,
 ): TerminalHandle {
-  let state = initial;
+  let state =
+    catchUp === undefined
+      ? initial
+      : {
+          ...initial,
+          catchUp: { anchor: undefined, view: undefined, selected: 0, citation: undefined },
+        };
   let closed = false;
   const measureCaption = createCaptionRowMeasure();
 
+  const setCatchUp = (next: TerminalCatchUp): void => {
+    const claim = next.view?.status === "ready" ? next.view.claims[next.selected] : undefined;
+    const citation = next.citation === undefined ? undefined : claim?.citations[next.citation];
+    const row = citation === undefined ? undefined : catchUpSource(state.snapshot, citation);
+    state = {
+      ...state,
+      catchUp: row === undefined ? { ...next, citation: undefined } : next,
+      history: row !== undefined,
+      selectedId: row?.id,
+      expired: false,
+    };
+  };
+
+  const onCatchUp = (action: TerminalAction): boolean => {
+    const current = state.catchUp;
+    if (catchUp === undefined || current === undefined) return false;
+    switch (action) {
+      case "mark": {
+        if (!state.history || current.citation !== undefined) return true;
+        const row = state.snapshot.rows.find((item) => item.id === state.selectedId);
+        const anchor = row === undefined ? undefined : catchUpPosition(row);
+        if (anchor !== undefined) state = { ...state, catchUp: { ...current, anchor } };
+        return true;
+      }
+      case "catch-up": {
+        if (current.citation !== undefined) {
+          setCatchUp({ ...current, citation: undefined });
+        } else {
+          const view =
+            current.anchor === undefined
+              ? ({ status: "unavailable", reason: "H history · M mark last understood" } as const)
+              : catchUp.request(current.anchor, (view) => {
+                  if (closed) return;
+                  setCatchUp({ ...current, view, selected: 0, citation: undefined });
+                  repaint();
+                });
+          setCatchUp({ ...current, view, selected: 0, citation: undefined });
+        }
+        return true;
+      }
+      case "citation":
+        if (current.citation === undefined && current.view?.status === "ready") {
+          setCatchUp({ ...current, citation: 0 });
+        }
+        return true;
+      case "up":
+      case "down": {
+        if (current.view?.status !== "ready") return current.view !== undefined;
+        const delta = action === "up" ? -1 : 1;
+        if (current.citation === undefined) {
+          const selected = Math.max(
+            0,
+            Math.min(current.view.claims.length - 1, current.selected + delta),
+          );
+          setCatchUp({ ...current, selected });
+        } else {
+          const count = current.view.claims[current.selected]?.citations.length ?? 0;
+          const citation = Math.max(0, Math.min(count - 1, current.citation + delta));
+          setCatchUp({ ...current, citation });
+        }
+        return true;
+      }
+      case "original":
+        return current.citation !== undefined;
+      case "history":
+      case "live":
+        if (current.view !== undefined) {
+          catchUp.cancel();
+          setCatchUp({ ...current, view: undefined, citation: undefined });
+        }
+        return false;
+      default:
+        return false;
+    }
+  };
+
   const onAction = (action: TerminalAction): void => {
+    if (onCatchUp(action)) {
+      repaint();
+      return;
+    }
+    if (action === "mark" || action === "catch-up" || action === "citation") return;
     if (action === "stop") stop();
     if (action === "cancel") cancel();
     if (action === "live")
@@ -103,6 +198,21 @@ export function openTerminal(
       const expired =
         selectedId !== undefined && !snapshot.rows.some((row) => row.id === selectedId);
       state = { ...state, snapshot, selectedId, expired };
+      const current = state.catchUp;
+      if (current?.view?.status === "ready") {
+        const before = current.view.claims[current.selected];
+        const view = retainCatchUp(current.view, snapshot);
+        if (view !== current.view) {
+          const index =
+            view.status === "ready" && before !== undefined ? view.claims.indexOf(before) : -1;
+          setCatchUp({
+            ...current,
+            view,
+            selected: Math.max(0, index),
+            citation: index < 0 ? undefined : current.citation,
+          });
+        }
+      }
       repaint();
     },
     async close(): Promise<void> {
