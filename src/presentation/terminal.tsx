@@ -5,6 +5,7 @@ import { render } from "ink";
 import type { JSX } from "react";
 
 import {
+  createCaptionRowMeasure,
   createTerminalFrame,
   type TerminalAction,
   type TerminalState,
@@ -24,6 +25,7 @@ export function openTerminal(
 ): TerminalHandle {
   let state = initial;
   let closed = false;
+  const measureCaption = createCaptionRowMeasure();
 
   const onAction = (action: TerminalAction): void => {
     if (action === "stop") stop();
@@ -62,6 +64,7 @@ export function openTerminal(
       state,
       { columns: process.stdout.columns ?? 0, rows: process.stdout.rows ?? 0 },
       onAction,
+      measureCaption,
     );
   const enterAlternateScreen = Buffer.from("\u001b[?1049h");
   const homeAndErase = "\u001b[H\u001b[J";

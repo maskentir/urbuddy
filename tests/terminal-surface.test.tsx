@@ -1,5 +1,9 @@
 import type { Caption, CaptionSnapshot } from "@modules/session/captions";
-import { createTerminalFrame, type TerminalState } from "@presentation/terminal-surface";
+import {
+  createCaptionRowMeasure,
+  createTerminalFrame,
+  type TerminalState,
+} from "@presentation/terminal-surface";
 import { Text, renderToString } from "ink";
 import { render as renderInteractive } from "ink-testing-library";
 import { describe, expect, test, vi } from "vitest";
@@ -139,6 +143,34 @@ describe("production terminal surface", () => {
       expect(view.lines.find((line) => line.includes("History · 120/120"))).toMatch(marker);
       expect(view.lines.join("\n")).toContain("Selected");
     }
+  });
+
+  test("reuses caption height only for the same retained revision, text and width", () => {
+    const caption = row("one", "old source", {
+      state: "committed",
+      text: "translated",
+      uncertain: false,
+    });
+    const measureRows = vi.fn((_text: string, columns: number) => (columns === 40 ? 2 : 1));
+    const measured = createCaptionRowMeasure(measureRows);
+
+    expect(measured(caption, "translated", 40)).toBe(2);
+    expect(measured(caption, "translated", 40)).toBe(2);
+    expect(measureRows).toHaveBeenCalledTimes(1);
+
+    expect(measured(caption, "old source", 40)).toBe(2);
+    expect(measured(caption, "old source", 80)).toBe(1);
+    const revision = { ...caption, revision: 2 };
+    expect(measured(revision, "new source", 80)).toBe(1);
+    const replacement = { ...caption };
+    expect(measured(replacement, "translated", 40)).toBe(2);
+    expect(measureRows.mock.calls).toEqual([
+      ["translated", 40],
+      ["old source", 40],
+      ["old source", 80],
+      ["new source", 80],
+      ["translated", 40],
+    ]);
   });
 
   test("chooses captions using Ink's grapheme wrapping", () => {

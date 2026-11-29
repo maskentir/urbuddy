@@ -157,6 +157,7 @@ function selectBlocks(
   original: boolean,
   textWidth: number,
   budget: number,
+  measureCaption: ReturnType<typeof createCaptionRowMeasure>,
 ): Conversation {
   const selected: Caption[] = [];
   let remaining = budget;
@@ -165,7 +166,7 @@ function selectBlocks(
     const row = rows[index];
     if (row === undefined) break;
     const height =
-      inkRows(captionTrack(row, original).text + (row.final ? "" : " …"), textWidth) +
+      measureCaption(row, captionTrack(row, original).text + (row.final ? "" : " …"), textWidth) +
       Number(translationMarker(row) !== undefined) +
       Number(selected.length > 0);
     if (height > remaining) {
@@ -309,6 +310,20 @@ function inkRows(text: string, columns: number): number {
   return renderToString(<Text wrap="wrap">{text}</Text>, { columns }).split("\n").length;
 }
 
+export function createCaptionRowMeasure(measure = inkRows) {
+  const measurements = new WeakMap<
+    Caption,
+    { readonly text: string; readonly columns: number; readonly rows: number }
+  >();
+  return (caption: Caption, text: string, columns: number): number => {
+    const existing = measurements.get(caption);
+    if (existing?.columns === columns && existing.text === text) return existing.rows;
+    const rows = measure(text, columns);
+    measurements.set(caption, { text, columns, rows });
+    return rows;
+  };
+}
+
 function sessionDetails(snapshot: CaptionSnapshot): string[] {
   const lastFailure = snapshot.rows.findLast(
     (row) => row.translation.state === "failed",
@@ -322,7 +337,11 @@ function sessionDetails(snapshot: CaptionSnapshot): string[] {
   ];
 }
 
-function planLayout(state: TerminalState, viewport: Viewport) {
+function planLayout(
+  state: TerminalState,
+  viewport: Viewport,
+  measureCaption: ReturnType<typeof createCaptionRowMeasure>,
+) {
   const { snapshot } = state;
   const { rows } = viewport;
   const width = Math.min(viewport.columns, MAX_COLUMN);
@@ -393,13 +412,13 @@ function planLayout(state: TerminalState, viewport: Viewport) {
         ? {
             row: selected,
             track,
-            lineCount: inkRows(track.text, textWidth),
+            lineCount: measureCaption(selected, track.text, textWidth),
             position: `${selectedIndex + 1}/${snapshot.rows.length}`,
           }
         : undefined,
     conversation: state.history
       ? undefined
-      : selectBlocks(liveRows, state.original, textWidth, bodyRows),
+      : selectBlocks(liveRows, state.original, textWidth, bodyRows, measureCaption),
   };
 }
 
@@ -618,9 +637,12 @@ export function createTerminalFrame(
   state: TerminalState,
   viewport: Viewport,
   onAction: DispatchAction,
+  measureCaption = createCaptionRowMeasure(),
 ): JSX.Element {
   const layout =
-    viewport.columns < 48 || viewport.rows < 8 ? undefined : planLayout(state, viewport);
+    viewport.columns < 48 || viewport.rows < 8
+      ? undefined
+      : planLayout(state, viewport, measureCaption);
   return (
     <TerminalApp state={state} columns={viewport.columns} layout={layout} onAction={onAction} />
   );
