@@ -14,7 +14,9 @@ import {
   startMuse,
   startTranslation,
 } from "./terminal-loopback.mjs";
+import { understandTurns } from "./understand-fixtures.mjs";
 
+const understand = process.argv.includes("--understand");
 const catchUp = process.argv.includes("--catch-up");
 const cli = fileURLToPath(new URL("../dist/bootstrap/main.js", import.meta.url));
 const catchUpEntry = fileURLToPath(new URL("./catch-up-smoke-entry.mjs", import.meta.url));
@@ -37,11 +39,17 @@ assert.equal(
   "the bilingual loopback only accepts the hash-pinned synthetic fixture",
 );
 const changes = new EventEmitter();
-const muse = startMuse(changes, catchUp ? catchUpAnchor : mergedSource);
+const muse = startMuse(
+  changes,
+  understand ? understandTurns[0].source : catchUp ? catchUpAnchor : mergedSource,
+);
 const translator = startTranslation(
   changes,
   false,
-  (source) => (catchUp ? catchUpTranslationsId : translations).get(source) ?? "",
+  (source) =>
+    (understand
+      ? understandTurns.find((turn) => turn.source === source)?.translation
+      : (catchUp ? catchUpTranslationsId : translations).get(source)) ?? "",
   catchUp ? 1_200 : 600,
 );
 await Promise.all([muse.listening, translator.listening]);
@@ -53,8 +61,8 @@ const command = [
   `URBUDDY_TRANSLATE_ENDPOINT=${translateEndpoint}`,
   ...[
     process.execPath,
-    ...(catchUp
-      ? [catchUpEntry, fixture.path, "id"]
+    ...(catchUp || understand
+      ? [catchUpEntry, fixture.path, understand ? "understand" : "id"]
       : [
           cli,
           "--allow-egress",
@@ -72,7 +80,23 @@ console.log("Run this in a second terminal:");
 console.log("");
 console.log(`  ${command}`);
 console.log("");
-if (catchUp) {
+if (understand) {
+  console.log(
+    "Tunggu completed review, lalu H untuk membuka caption terakhir. Tekan U untuk memeriksa komitmen bersyarat dan batas pukul 12.00.",
+  );
+  console.log(
+    "Enter membuka sumber Inggris. U kembali ke penjelasan. Esc kembali ke Live dalam satu langkah.",
+  );
+  console.log(
+    "Buka H lagi dan gunakan Up untuk memilih contoh unless, it, hold off, sign off, atau vet, lalu U.",
+  );
+  console.log(
+    "Untuk contoh it, Enter membuka kalimat sumber. Down membuka konteks feature flag dan migrasi.",
+  );
+  console.log(
+    "Coba 48 × 8, Page Down sampai akhir, lalu Esc dan Q. Semua penjelasan berasal dari fixture offline.",
+  );
+} else if (catchUp) {
   console.log(
     "Wait for completed review in the terminal. The Indonesian caption translations arrive one by one.",
   );
@@ -113,6 +137,15 @@ changes.on("change", () => {
   const firstAudio = muse.events.find((event) => event.type === "first-audio");
   if (firstAudio !== undefined && !scheduled) {
     scheduled = true;
+    if (understand) {
+      setTimeout(() => muse.final(), 400);
+      setTimeout(() => {
+        for (const [index, turn] of understandTurns.slice(1).entries()) {
+          muse.turn(index + 2, turn.source, undefined, 550 + 100 * index);
+        }
+      }, 1_300);
+      return;
+    }
     if (catchUp) {
       setTimeout(() => muse.final(), 400);
       setTimeout(() => {

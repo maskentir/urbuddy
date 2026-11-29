@@ -141,9 +141,15 @@ The owner approved an implementation-order exception on 2026-11-30 for
 experimental Catch Up with semantic context recovery. The exception is
 limited to the existing production terminal and deterministic offline
 verification. Milestones 4 and 5 retain their open acceptance gates.
-Understand, Respond, paid requests, private capture and transmission,
-and release remain outside this authorization. See the
-[owner decision and verification scope](./qualification/production-convergence-plan.md#owner-implementation-order-exception).
+See the [Catch Up owner decision](./qualification/production-convergence-plan.md#owner-implementation-order-exception).
+
+The owner separately authorized experimental Understand before
+Milestones 4 and 5 qualify, using the exact reviewed specification
+`373213b91c3010eda85dbaf919c2de16b3bc4c71` and the existing production
+terminal with deterministic offline verification. This exception changes
+implementation order only. Respond, paid inference, private capture or
+transmission, and production release remain outside scope. See the
+[Understand owner decision](./specs/2026-11-30-understand.md#understand-implementation-order-exception).
 
 Scope: catch-up over session evidence, contextual explanations,
 response drafting the user approves before sending.

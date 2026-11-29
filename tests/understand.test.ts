@@ -1,0 +1,215 @@
+import { createAssistanceSlot } from "@modules/session/assistance";
+import type { Caption, CaptionSnapshot } from "@modules/session/captions";
+import { catchUpPosition, createCatchUpSession } from "@modules/session/catch-up";
+import {
+  captureUnderstand,
+  createUnderstandSession,
+  readUnderstand,
+  retainUnderstand,
+} from "@modules/session/understand";
+import { expect, test, vi } from "vitest";
+
+function caption(id: string, sequence: number, text: string): Caption {
+  return {
+    id,
+    revision: 1,
+    text,
+    atMs: sequence,
+    final: true,
+    finalized: { sequence, atMs: sequence },
+    translation: { state: "unavailable" },
+  };
+}
+
+const selected = { id: "selected", revision: 1, sequence: 3, atMs: 3 };
+const support = { id: "before", revision: 1 };
+const snapshot: CaptionSnapshot = {
+  rows: [
+    caption("before", 2, "The rollout is still tentative."),
+    caption("selected", 3, "Could we hold off until staging passes?"),
+    caption("next", 4, "We still need two workers to test it."),
+  ],
+  gaps: 0,
+  dropped: 0,
+  status: "running",
+};
+
+test("expires an interpretation when its supporting revision changes", () => {
+  const request = captureUnderstand("meeting", 1, "id", selected, snapshot);
+  if (!request) throw new Error("Expected request");
+  const { sessionId, generation, targetLanguage, cutoff } = request;
+  const response = {
+    sessionId,
+    generation,
+    targetLanguage,
+    cutoff,
+    selected,
+    quote: "hold off",
+    claims: [
+      {
+        kind: "inferred",
+        text: "Ini mungkin permintaan untuk menunda peluncuran.",
+        citations: [selected, support].map(({ id, revision }) => ({ id, revision })),
+      },
+    ],
+  };
+  const view = readUnderstand(request, response, snapshot);
+  expect(
+    readUnderstand(request, { ...response, quote: "approve immediately" }, snapshot),
+  ).toBeUndefined();
+  expect(view).toMatchObject({ status: "ready", quote: "hold off" });
+  expect(readUnderstand(request, { ...response, targetLanguage: "en" }, snapshot)).toBeUndefined();
+  const changed = {
+    ...snapshot,
+    rows: snapshot.rows.map((row) => (row.id === "before" ? { ...row, revision: 2 } : row)),
+  };
+  if (!view) throw new Error("Expected interpretation");
+  expect(retainUnderstand(view, changed)).toMatchObject({ status: "unavailable" });
+  expect(
+    captureUnderstand("meeting", 1, "id", selected, {
+      ...snapshot,
+      dropped: 1,
+      highestEvictedFinalSequence: 1,
+    }),
+  ).toMatchObject({ uncertain: true });
+});
+
+test("Catch Up and Understand cannot overlap, even while cancellation settles", async () => {
+  const controller = new AbortController();
+  const slot = createAssistanceSlot(controller.signal);
+  const work = Promise.withResolvers<unknown>();
+  let invoked = false;
+  const catchUp = createCatchUpSession(
+    "meeting",
+    "id",
+    () => snapshot,
+    () => work.promise,
+    controller.signal,
+    slot,
+  );
+  const understand = createUnderstandSession(
+    "meeting",
+    "id",
+    () => snapshot,
+    async () => {
+      invoked = true;
+      return {};
+    },
+    slot,
+  );
+  const row = snapshot.rows[0];
+  const anchor = row && catchUpPosition(row);
+  if (!anchor) throw new Error("Expected anchor");
+  expect(catchUp.request(anchor, () => undefined).status).toBe("pending");
+  await Promise.resolve();
+  expect(understand.request(selected, () => undefined).status).toBe("unavailable");
+  expect(invoked).toBe(false);
+  work.resolve({});
+  await catchUp.close();
+  expect(understand.request(selected, () => undefined).status).toBe("pending");
+  await slot.close();
+});
+
+test("keeps the bounded evidence window and marks omitted or uncertain context", () => {
+  const moreRows = [
+    ...Array.from({ length: 5 }, (_, index) => caption("old-" + index, index, "Old")),
+    caption("selected", 5, "Roll it back."),
+    caption("first-next", 6, "The feature flag, specifically."),
+    caption("later", 7, "The migration will remain."),
+  ];
+  const current = { ...snapshot, rows: moreRows, gaps: 1 };
+  const source = moreRows[5] && catchUpPosition(moreRows[5]);
+  if (!source) throw new Error("Expected selected original");
+  const request = captureUnderstand("meeting", 1, "id", source, current);
+  expect(request?.evidence.map((row) => row.id)).toEqual([
+    "old-1",
+    "old-2",
+    "old-3",
+    "old-4",
+    "selected",
+    "first-next",
+  ]);
+  expect(request).toMatchObject({ omitted: true, uncertain: true });
+  const large = {
+    ...current,
+    rows: current.rows.map((row) =>
+      row.id === "selected" ? { ...row, text: "é".repeat(4200) } : row,
+    ),
+  };
+  expect(captureUnderstand("meeting", 1, "id", source, large)).toBeUndefined();
+});
+
+test("a late Understand result cannot publish or free capacity before settlement", async () => {
+  const controller = new AbortController();
+  const slot = createAssistanceSlot(controller.signal);
+  const pending = Promise.withResolvers<unknown>();
+  const received: string[] = [];
+  let caughtUp = false;
+  const understand = createUnderstandSession(
+    "meeting",
+    "id",
+    () => snapshot,
+    () => pending.promise,
+    slot,
+  );
+  const catchUp = createCatchUpSession(
+    "meeting",
+    "id",
+    () => snapshot,
+    async () => {
+      caughtUp = true;
+      return {};
+    },
+    controller.signal,
+    slot,
+  );
+  const anchor = snapshot.rows[0] && catchUpPosition(snapshot.rows[0]);
+  if (!anchor) throw new Error("Expected anchor");
+  expect(understand.request(selected, (view) => received.push(view.status)).status).toBe("pending");
+  await Promise.resolve();
+  understand.cancel();
+  expect(catchUp.request(anchor, () => undefined).status).toBe("unavailable");
+  expect(caughtUp).toBe(false);
+  pending.resolve({});
+  await slot.close();
+  expect(received).toEqual([]);
+});
+
+test("signals the deadline and holds the shared slot until the operation completes", async () => {
+  const controller = new AbortController();
+  const deadline = new AbortController();
+  const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const slot = createAssistanceSlot(controller.signal);
+  const work = Promise.withResolvers<unknown>();
+  const observed: string[] = [];
+  let activeSignal: AbortSignal | undefined;
+  const understand = createUnderstandSession(
+    "meeting",
+    "id",
+    () => snapshot,
+    (_request, signal) => {
+      activeSignal = signal;
+      return work.promise;
+    },
+    slot,
+  );
+  try {
+    expect(understand.request(selected, (view) => observed.push(view.status)).status).toBe(
+      "pending",
+    );
+    expect(timer).toHaveBeenCalledWith(3000);
+  } finally {
+    timer.mockRestore();
+  }
+  await Promise.resolve();
+  deadline.abort();
+  expect(activeSignal?.aborted).toBe(true);
+  expect(observed).toEqual(["unavailable"]);
+  expect(slot.busy).toBe(true);
+  expect(await slot.close()).toBe(false);
+  work.resolve({});
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(slot.busy).toBe(false);
+  expect(observed).toEqual(["unavailable"]);
+});
