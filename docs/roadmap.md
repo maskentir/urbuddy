@@ -137,6 +137,14 @@ assistance, technical explanations, missed-context recovery.
 
 Dependencies: Terminal Experience, Live Language Engine.
 
+The owner approved an implementation-order exception on 2026-11-30 for
+experimental Catch Up with semantic context recovery. The exception is
+limited to the existing production terminal and deterministic offline
+verification. Milestones 4 and 5 retain their open acceptance gates.
+Understand, Respond, paid requests, private capture and transmission,
+and release remain outside this authorization. See the
+[owner decision and verification scope](./qualification/production-convergence-plan.md#owner-implementation-order-exception).
+
 Scope: catch-up over session evidence, contextual explanations,
 response drafting the user approves before sending.
 

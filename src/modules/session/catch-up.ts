@@ -20,6 +20,7 @@ const claimSchema = z.strictObject({
 const recapSchema = z.strictObject({
   sessionId: z.string(),
   generation: z.number().int().positive(),
+  targetLanguage: z.string().min(1),
   anchor: positionSchema,
   cutoff: positionSchema,
   partial: z.boolean(),
@@ -33,6 +34,7 @@ export type CatchUpClaim = z.infer<typeof claimSchema>;
 export interface CatchUpRequest {
   readonly sessionId: string;
   readonly generation: number;
+  readonly targetLanguage: string;
   readonly anchor: CatchUpPosition;
   readonly cutoff: CatchUpPosition;
   readonly partial: boolean;
@@ -63,6 +65,7 @@ export function catchUpSource(
 export function captureCatchUp(
   sessionId: string,
   generation: number,
+  targetLanguage: string,
   anchor: CatchUpPosition,
   snapshot: CaptionSnapshot,
 ): CatchUpRequest | undefined {
@@ -87,9 +90,13 @@ export function captureCatchUp(
   return {
     sessionId,
     generation,
+    targetLanguage,
     anchor,
     cutoff: { id, revision, sequence, atMs },
-    partial: !catchUpSource(snapshot, anchor) || evidence.length < finals.length,
+    partial:
+      !catchUpSource(snapshot, anchor) ||
+      (snapshot.highestEvictedFinalSequence ?? -1) > anchor.sequence ||
+      evidence.length < finals.length,
     uncertain: snapshot.gaps > 0,
     evidence,
   };
@@ -98,10 +105,11 @@ export function captureCatchUp(
 export function readCatchUp(request: CatchUpRequest, value: unknown, snapshot: CaptionSnapshot) {
   const parsed = recapSchema.safeParse(value);
   if (!parsed.success) return undefined;
-  const { sessionId, generation, anchor, cutoff, partial, claims } = parsed.data;
+  const { sessionId, generation, targetLanguage, anchor, cutoff, partial, claims } = parsed.data;
   if (
     sessionId !== request.sessionId ||
     generation !== request.generation ||
+    targetLanguage !== request.targetLanguage ||
     !samePosition(anchor, request.anchor) ||
     !samePosition(cutoff, request.cutoff)
   )
@@ -159,6 +167,7 @@ const CATCH_UP_DEADLINE_MS = 3_000;
 
 export function createCatchUpSession(
   sessionId: string,
+  targetLanguage: string,
   snapshot: () => CaptionSnapshot,
   operation: CatchUpOperation,
   sessionSignal: AbortSignal,
@@ -179,7 +188,7 @@ export function createCatchUpSession(
         return { status: "unavailable", reason: "Catch Up is still settling" };
       }
       const current = snapshot();
-      const request = captureCatchUp(sessionId, ++generation, anchor, current);
+      const request = captureCatchUp(sessionId, ++generation, targetLanguage, anchor, current);
       const first = request?.evidence[0];
       if (request === undefined || first === undefined) {
         return {
@@ -193,6 +202,7 @@ export function createCatchUpSession(
         anchor,
         cutoff: request.cutoff,
         coveredFrom: first.atMs,
+        targetLanguage,
         anchorAvailable: catchUpSource(current, anchor) !== undefined,
         partial: request.partial,
         uncertain: request.uncertain,

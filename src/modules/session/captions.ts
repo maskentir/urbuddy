@@ -26,6 +26,7 @@ export interface CaptionSnapshot {
   readonly gaps: number;
   readonly lastGap?: string;
   readonly dropped: number;
+  readonly highestEvictedFinalSequence?: number;
   readonly status: "starting" | "running" | "settling" | "completed" | "stopped" | "failed";
   readonly detail?: string;
 }
@@ -37,6 +38,7 @@ export class CaptionHistory {
   private gaps = 0;
   private lastGap: string | undefined;
   private dropped = 0;
+  private highestEvictedFinalSequence = -1;
   private status: CaptionSnapshot["status"] = "starting";
   private detail: string | undefined;
 
@@ -68,7 +70,11 @@ export class CaptionHistory {
     }
     this.rows.push(row);
     if (this.rows.length > HISTORY_CAPACITY) {
-      this.rows.shift();
+      const evicted = this.rows.shift();
+      this.highestEvictedFinalSequence = Math.max(
+        this.highestEvictedFinalSequence,
+        evicted?.finalized?.sequence ?? -1,
+      );
       this.dropped += 1;
     }
   }
@@ -128,6 +134,9 @@ export class CaptionHistory {
       rows: [...this.rows],
       gaps: this.gaps,
       dropped: this.dropped,
+      ...(this.highestEvictedFinalSequence < 0
+        ? {}
+        : { highestEvictedFinalSequence: this.highestEvictedFinalSequence }),
       status: this.status,
       ...(this.lastGap === undefined ? {} : { lastGap: this.lastGap }),
       ...(this.detail === undefined ? {} : { detail: this.detail }),

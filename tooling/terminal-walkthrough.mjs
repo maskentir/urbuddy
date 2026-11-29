@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  catchUpAnchor,
+  catchUpEvidence,
+  catchUpTranslationsId,
   makeWavFixture,
   mergedSource,
   mergedTranslation,
@@ -12,7 +15,9 @@ import {
   startTranslation,
 } from "./terminal-loopback.mjs";
 
+const catchUp = process.argv.includes("--catch-up");
 const cli = fileURLToPath(new URL("../dist/bootstrap/main.js", import.meta.url));
+const catchUpEntry = fileURLToPath(new URL("./catch-up-smoke-entry.mjs", import.meta.url));
 const root =
   process.env.URBUDDY_WALKTHROUGH_ROOT ?? join(process.cwd(), "evaluation/terminal/walkthrough");
 mkdirSync(root, { recursive: true });
@@ -32,12 +37,12 @@ assert.equal(
   "the bilingual loopback only accepts the hash-pinned synthetic fixture",
 );
 const changes = new EventEmitter();
-const muse = startMuse(changes, mergedSource);
+const muse = startMuse(changes, catchUp ? catchUpAnchor : mergedSource);
 const translator = startTranslation(
   changes,
   false,
-  (source) => translations.get(source) ?? "",
-  600,
+  (source) => (catchUp ? catchUpTranslationsId : translations).get(source) ?? "",
+  catchUp ? 1_200 : 600,
 );
 await Promise.all([muse.listening, translator.listening]);
 
@@ -46,37 +51,59 @@ const translateEndpoint = `http://127.0.0.1:${translator.server.address().port}/
 const command = [
   `URBUDDY_TRANSCRIBE_ENDPOINT=${speechEndpoint}`,
   `URBUDDY_TRANSLATE_ENDPOINT=${translateEndpoint}`,
-  "node",
-  cli,
-  "--allow-egress",
-  "transcribe",
-  "--file",
-  fixture.path,
-  "--translate",
-  "--interactive",
+  ...[
+    process.execPath,
+    ...(catchUp
+      ? [catchUpEntry, fixture.path, "id"]
+      : [
+          cli,
+          "--allow-egress",
+          "transcribe",
+          "--file",
+          fixture.path,
+          "--translate",
+          "--interactive",
+        ]),
+  ].map((value) => "'" + value.replaceAll("'", "'\\''") + "'"),
 ].join(" ");
 
-console.log("urbuddy founder walkthrough — synthetic audio, local loopback, no provider request");
-console.log("");
-console.log(`  speech loopback       ${speechEndpoint}`);
-console.log(`  translation loopback  ${translateEndpoint}`);
-console.log(`  synthetic fixture     ${fixture.path}`);
-console.log("");
-console.log("Run the compiled terminal in a second terminal:");
+console.log("urbuddy founder walkthrough — synthetic audio and local loopback");
+console.log("Run this in a second terminal:");
 console.log("");
 console.log(`  ${command}`);
 console.log("");
-console.log("Expected timeline");
-console.log("  0s    source partial arrives and updates");
-console.log("  1s    first utterance completes and is translated");
-console.log("  1s    second utterance arrives and is translated");
-console.log("  2s    the source ends and the session holds a completed review");
-console.log("");
-console.log("Controls in the terminal: h history, ↑ ↓ select, PgUp PgDn scroll,");
-console.log("O original or translation, D diagnostics, Esc live, q exit or stop, Ctrl-C cancel.");
-console.log("");
-console.log("To read a long caption end to end, press h, press ↑ to select the first");
-console.log("caption, then resize the terminal to about 60 columns and page with PgUp and PgDn.");
+if (catchUp) {
+  console.log(
+    "Wait for completed review in the terminal. The Indonesian caption translations arrive one by one.",
+  );
+  console.log(
+    "History comparison: press H, Up four times to the opening caption, then M to mark it.",
+  );
+  console.log(
+    "Use Down to read each retained caption and find the latest rollout decision, condition, and open question.",
+  );
+  console.log(
+    "Catch Up comparison: press C. At 100 × 24, read the three Indonesian claims together.",
+  );
+  console.log(
+    "Press Down to select Status diskusi, then Enter for the exact English original. C returns to the recap.",
+  );
+  console.log(
+    "Resize to 48 × 8. Use PgUp/PgDn as needed. Esc returns to Live. Q exits completed review.",
+  );
+} else {
+  console.log("Expected timeline");
+  console.log("  0s    source partial arrives and updates");
+  console.log("  1s    first utterance completes and is translated");
+  console.log("  1s    second utterance arrives and is translated");
+  console.log("  2s    the source ends and the session holds a completed review");
+  console.log("");
+  console.log("Controls in the terminal: H history, ↑ ↓ select, PgUp PgDn scroll,");
+  console.log("O original or translation, D diagnostics, Esc live, Q exit or stop, Ctrl-C cancel.");
+  console.log(
+    "For a long caption, open History, select the first caption, and page at about 60 columns.",
+  );
+}
 console.log("");
 console.log("Press Ctrl-C here to stop the loopback servers.");
 
@@ -86,6 +113,15 @@ changes.on("change", () => {
   const firstAudio = muse.events.find((event) => event.type === "first-audio");
   if (firstAudio !== undefined && !scheduled) {
     scheduled = true;
+    if (catchUp) {
+      setTimeout(() => muse.final(), 400);
+      setTimeout(() => {
+        for (const [index, text] of catchUpEvidence.entries()) {
+          muse.turn(index + 2, text, undefined, 650 + 200 * index);
+        }
+      }, 1_300);
+      return;
+    }
     setTimeout(() => {
       console.log("  [walkthrough] source partial updates");
       muse.partial("Hold crate nineteen at the second gate.");

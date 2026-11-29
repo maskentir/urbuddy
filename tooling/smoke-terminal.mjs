@@ -9,7 +9,11 @@ import { fileURLToPath } from "node:url";
 import stripAnsi from "strip-ansi";
 
 import {
+  catchUpAnchor,
+  catchUpClaims,
   catchUpEvidence,
+  catchUpNewer,
+  catchUpTranslationsId,
   makeWavFixture,
   mergedSource,
   mergedTranslation,
@@ -68,7 +72,8 @@ sys.exit(os.waitstatus_to_exitcode(status))
 async function runCase(name, fixture) {
   const changes = new EventEmitter();
   const walkthrough = name === "walkthrough";
-  const catchUp = name === "catch-up";
+  const bilingualCatchUp = name === "catch-up-id";
+  const catchUp = name === "catch-up" || bilingualCatchUp;
   const secondSource = "Call the warehouse before the second gate closes.";
   const secondTranslation = "Telepon gudang sebelum gerbang kedua ditutup.";
   const sourceText = name === "normal" || name === "provider-failure" ? mergedSource : shortSource;
@@ -77,9 +82,11 @@ async function runCase(name, fixture) {
   const translator = startTranslation(
     changes,
     name === "provider-failure",
-    walkthrough
-      ? (source) => (source === secondSource ? secondTranslation : shortTranslation)
-      : translatedText,
+    bilingualCatchUp
+      ? (source) => catchUpTranslationsId.get(source)
+      : walkthrough
+        ? (source) => (source === secondSource ? secondTranslation : shortTranslation)
+        : translatedText,
   );
   await Promise.all([muse.listening, translator.listening]);
   const child = spawn(
@@ -89,7 +96,7 @@ async function runCase(name, fixture) {
       relay,
       process.execPath,
       ...(catchUp
-        ? [catchUpEntry, fixture.path]
+        ? [catchUpEntry, fixture.path, bilingualCatchUp ? "id" : "en"]
         : [
             cli,
             "--allow-egress",
@@ -214,12 +221,24 @@ async function runCase(name, fixture) {
     await wait("source partial rendered", () => latestFrame().includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
     if (catchUp) {
+      const [change, decision, open] = catchUpClaims[bilingualCatchUp ? "id" : "en"];
+      const stateHeading = bilingualCatchUp ? "Status diskusi" : "Discussion state";
+      const changeHeading = bilingualCatchUp ? "Perubahan sejak penanda" : "Since your mark";
+      const openHeading = bilingualCatchUp
+        ? "Pertanyaan dan syarat terbuka"
+        : "Open questions and conditions";
+      const current = () => latestFrame().replace(/\s+/g, " ");
       await commandAndWait("c", "M mark last understood");
       await commandAndWait("\x1b", "live · listening");
-      muse.final("We are discussing the release.");
-      await wait("anchor final rendered", () =>
-        latestFrame().includes("We are discussing the release."),
-      );
+      muse.final(catchUpAnchor);
+      await wait("anchor final rendered", () => latestFrame().includes(catchUpAnchor));
+      if (bilingualCatchUp) {
+        await wait("anchor translation outstanding", () => translator.requests.length === 1);
+        const body = translator.requests[0].messages.find(
+          (message) => message.role === "user",
+        ).content;
+        assert.equal(JSON.parse(body).targetLanguage, "id");
+      }
       await commandAndWait("h", "History · 1/1 · original");
       await commandAndWait("m", "last understood");
       for (const [index, text] of catchUpEvidence.entries()) {
@@ -227,43 +246,78 @@ async function runCase(name, fixture) {
       }
       await wait("new finals retain the mark", () => latestFrame().includes("last understood"));
       await commandAndWait("c", "Recovering context");
-      await wait("semantic recap rendered", () =>
-        latestFrame().includes("Friday's tentative release was cancelled."),
+      await wait("all three recap claims fit at 100 × 24", () =>
+        [change, decision, open].every((claim) => current().includes(claim)),
       );
+      assert(latestFrame().includes("› 1/3 · " + changeHeading));
+      frame("wide-recap");
+      if (bilingualCatchUp) {
+        assert.equal(translator.disconnected, 0);
+        translator.release();
+        await wait(
+          "translation settles while recap keeps its selection",
+          () =>
+            translator.requests.length === 2 && latestFrame().includes("› 1/3 · " + changeHeading),
+        );
+      }
       await commandAndWait("\r", "Citation 1/3 · original");
       assert(latestFrame().includes(catchUpEvidence[0]));
+      if (bilingualCatchUp) {
+        assert(latestFrame().includes("translation pending"));
+        const rendered = output.length;
+        translator.release();
+        await wait("delayed translation leaves exact original selected", () => {
+          const visible = latestFrame(rendered);
+          return (
+            visible.includes("Citation 1/3 · original") &&
+            visible.includes(catchUpEvidence[0]) &&
+            !visible.includes("translation pending")
+          );
+        });
+        frame("delayed-original");
+      }
       await commandAndWait("\x1b[B", "Citation 2/3 · original");
       assert(latestFrame().includes(catchUpEvidence[1]));
-      await commandAndWait("c", "Since your mark");
-      await commandAndWait("\x1b[B", "Discussion state");
-      assert(latestFrame().includes("only if the two-worker staging test passes."));
-      await resize(8, 48, "Discussion state");
+      await commandAndWait("c", "› 1/3 · " + changeHeading);
+      await commandAndWait("\x1b[B", "› 2/3 · " + stateHeading);
+      await commandAndWait("\r", "Citation 1/1 · original");
+      assert(current().includes(catchUpEvidence[2]));
+      await commandAndWait("c", "› 2/3 · " + stateHeading);
+      await resize(8, 48, "2/3 · " + stateHeading);
       assert(latestFrame().includes("Esc live") && latestFrame().includes("q stop"));
-      await inspect(
-        "narrow-catch-up",
-        "Monday 10:00 WIB pilot only if the two-worker staging test passes.",
-      );
-      await commandAndWait("\x1b[B", "Open questions and conditions");
-      muse.turn(6, "The test result still has not arrived.", undefined, 600);
+      await inspect("narrow-catch-up", decision);
+      await commandAndWait("\x1b[B", openHeading);
+      muse.turn(6, catchUpNewer, undefined, 600);
       await wait("newer speech is disclosed", () => latestFrame().includes("newer"));
-      assert(latestFrame().includes("Open questions and conditions"));
+      assert(latestFrame().includes(openHeading));
       frame("newer-coverage");
       await commandAndWait("\x1b", "live · listening");
-      await wait("live returns to newest source", () =>
-        latestFrame().includes("The test result still has not arrived."),
-      );
+      await wait("live returns to newest source", () => current().includes(catchUpNewer));
       await commandAndWait("c", "Insufficient verified evidence");
+      if (bilingualCatchUp) {
+        for (let count = 3; count <= 6; count += 1) {
+          await wait("queued translation " + count, () => translator.requests.length === count);
+          translator.release();
+        }
+      }
       await wait("source input ended", () =>
         muse.events.some((event) => event.type === "input-ended"),
       );
       muse.complete();
       await wait("completed review", () => latestFrame().includes("completed review"));
-      await commandAndWait("h", "History · 6/6 · original");
+      await commandAndWait(
+        "h",
+        "History · 6/6 · " + (bilingualCatchUp ? "translation" : "original"),
+      );
+      if (bilingualCatchUp) {
+        assert(latestFrame().includes(catchUpTranslationsId.get(catchUpNewer)));
+        frame("translated-history");
+      }
       command("q");
       assert.deepEqual(await close, [0, null]);
       assert(!screen.alternate && screen.cursorVisible);
       assert.equal(screen.alternateScrolls, 0);
-      assert.equal(translator.requests.length, 0);
+      assert.equal(translator.requests.length, bilingualCatchUp ? 6 : 0);
       return { name, checked, status: child.exitCode, sourceEvents: muse.events };
     }
     if (walkthrough) {
@@ -527,7 +581,16 @@ async function runCase(name, fixture) {
 const fixture = makeWavFixture(evidenceRoot);
 assert.equal(fixture.pcmSha256, "f2a7976c8cf240b27df7b8201ae31040a67b319479d25073c83c8d786f1e3a28");
 const results = [];
-const cases = ["walkthrough", "normal", "provider-failure", "q", "ctrl-c", "reconnect", "catch-up"];
+const cases = [
+  "walkthrough",
+  "normal",
+  "provider-failure",
+  "q",
+  "ctrl-c",
+  "reconnect",
+  "catch-up",
+  "catch-up-id",
+];
 for (const name of cases) {
   results.push(await runCase(name, fixture));
 }

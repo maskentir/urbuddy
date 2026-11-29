@@ -178,7 +178,13 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
       !deps.loopbackEndpoint ||
       deps.offlineCatchUp === undefined
         ? undefined
-        : createCatchUpSession(sessionId, () => captions.snapshot(), deps.offlineCatchUp, signal);
+        : createCatchUpSession(
+            sessionId,
+            translationConfig.enabled ? translationConfig.targetLanguage : "en",
+            () => captions.snapshot(),
+            deps.offlineCatchUp,
+            signal,
+          );
     const notices: Disclosure[] = [];
     let terminal: TerminalHandle | undefined;
     const refresh = (): void => {

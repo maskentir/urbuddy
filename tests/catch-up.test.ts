@@ -40,7 +40,7 @@ function meeting() {
 describe("Catch Up evidence", () => {
   test("uses accepted final order, original evidence and a fixed cutoff", () => {
     const history = meeting();
-    const request = captureCatchUp("meeting", 4, anchor, history.snapshot());
+    const request = captureCatchUp("meeting", 4, "id", anchor, history.snapshot());
     expect(request?.evidence.map(({ id, revision }) => ({ id, revision }))).toEqual([
       { id: "proposal", revision: 1 },
       decision,
@@ -52,7 +52,7 @@ describe("Catch Up evidence", () => {
 
   test("compares generation and scope, and withholds invalid claims without promoting them", () => {
     const history = meeting();
-    const request = captureCatchUp("meeting", 4, anchor, history.snapshot());
+    const request = captureCatchUp("meeting", 4, "id", anchor, history.snapshot());
     if (!request) throw new Error("Expected an eligible request");
     const output = {
       ...scope(request),
@@ -78,7 +78,7 @@ describe("Catch Up evidence", () => {
     const history = meeting();
     history.gap("capture interrupted");
     for (let seq = 4; seq <= 124; seq++) original(history, String(seq), seq, "é".repeat(3000));
-    const request = captureCatchUp("meeting", 1, anchor, history.snapshot());
+    const request = captureCatchUp("meeting", 1, "id", anchor, history.snapshot());
     expect(request?.partial).toBe(true);
     expect(request?.uncertain).toBe(true);
     expect(request?.evidence.map(({ sequence }) => sequence)).toEqual([121, 122, 123, 124]);
@@ -86,8 +86,8 @@ describe("Catch Up evidence", () => {
   });
 });
 
-function scope({ sessionId, generation, anchor, cutoff }: CatchUpRequest) {
-  return { sessionId, generation, anchor, cutoff };
+function scope({ sessionId, generation, targetLanguage, anchor, cutoff }: CatchUpRequest) {
+  return { sessionId, generation, targetLanguage, anchor, cutoff };
 }
 
 test("keeps an aborted invocation in its slot and never publishes its late completion", async () => {
@@ -98,6 +98,7 @@ test("keeps an aborted invocation in its slot and never publishes its late compl
   let operationSignal: AbortSignal | undefined;
   const session = createCatchUpSession(
     "meeting",
+    "id",
     () => history.snapshot(),
     (_request, signal) => {
       operationSignal = signal;
@@ -122,6 +123,7 @@ test("marks an evicted anchor and retains only still-current cited claims", asyn
   const observed = Promise.withResolvers<CatchUpView>();
   const session = createCatchUpSession(
     "meeting",
+    "id",
     () => history.snapshot(),
     async (request) => ({
       ...scope(request),
@@ -155,7 +157,7 @@ test("marks an evicted anchor and retains only still-current cited claims", asyn
 
 test("rejects malformed or cross-session results even when their citations resolve", () => {
   const history = meeting();
-  const request = captureCatchUp("meeting", 4, anchor, history.snapshot());
+  const request = captureCatchUp("meeting", 4, "id", anchor, history.snapshot());
   if (!request) throw new Error("Expected an eligible request");
   const valid = {
     ...scope(request),
@@ -192,10 +194,35 @@ test("orders overlapping captions by accepted final sequence", () => {
   );
   original(history, "question", 2, "Is Friday definite?");
   original(history, "decision", 3, "Cancel Friday.");
-  const request = captureCatchUp("meeting", 1, anchor, history.snapshot());
+  const request = captureCatchUp("meeting", 1, "id", anchor, history.snapshot());
   expect(request?.evidence.map(({ id, text }) => [id, text])).toEqual([
     ["question", "Is Friday definite?"],
     ["decision", "Cancel Friday."],
   ]);
   expect(request?.cutoff).toMatchObject({ sequence: 3, atMs: 3000 });
+});
+
+test("reports an evicted final inside the requested span even when the mark remains", () => {
+  const history = new CaptionHistory(false);
+  history.accept(
+    {
+      type: "applied",
+      sessionId: "meeting",
+      streamId: "speech",
+      seq: 0,
+      utteranceId: "overlap",
+      revision: 1,
+      kind: "partial",
+      text: "Starting before the mark",
+    },
+    0,
+  );
+  original(history, "anchor", 1, "Last understood.");
+  original(history, "overlap", 2, "Finalized after the mark.");
+  for (let seq = 3; seq <= 121; seq++) original(history, String(seq), seq, "Retained final");
+  const snapshot = history.snapshot();
+  expect(snapshot.rows[0]?.id).toBe("anchor");
+  const request = captureCatchUp("meeting", 1, "id", { ...anchor, sequence: 1 }, snapshot);
+  expect(request?.evidence).toHaveLength(119);
+  expect(request?.partial).toBe(true);
 });

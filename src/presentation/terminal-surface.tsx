@@ -369,12 +369,10 @@ function planLayout(
       ? " · experimental"
       : ` · ${state.translation.source} → ${state.translation.target} · experimental`;
   const recap = state.catchUp?.citation === undefined ? state.catchUp?.view : undefined;
-  const selectedClaim =
-    recap?.status === "ready" ? recap.claims[state.catchUp?.selected ?? 0] : undefined;
-  const recapLineCount =
-    selectedClaim === undefined
-      ? 1
-      : measureCaption(selectedClaim, captionText(selectedClaim.text), width);
+  const recapLines =
+    recap?.status === "ready"
+      ? recap.claims.map((claim) => measureCaption(claim, captionText(claim.text), width))
+      : [];
   const mode = recap !== undefined ? "Catch Up" : state.history ? "history" : "live";
   const status = `${mode} · ${statusLabel(snapshot.status)}`;
   const stacked = inkRows(`urbuddy${brand} ${status}`, width) > 1;
@@ -421,6 +419,9 @@ function planLayout(
     noticeRows = fullDisclosure ? fullRows : 1;
   }
   const bodyRows = minimumBody + spare - noticeRows;
+  const showAllClaims =
+    recapLines.length > 0 &&
+    1 + recapLines.reduce((total, lines) => total + lines + 1, 0) <= bodyRows;
 
   const track =
     selected === undefined
@@ -439,7 +440,8 @@ function planLayout(
     counterRows,
     bodyRows,
     recap,
-    recapLineCount,
+    showAllClaims,
+    recapLineCount: recapLines[state.catchUp?.selected ?? 0] ?? 1,
     details: diagnostics ? { visible: visibleDetails, clipped: detailsClipped } : undefined,
     notices,
     fullDisclosure,
@@ -553,7 +555,7 @@ function SessionControls({
           ...(ready
             ? ([
                 ["↑↓", ""],
-                ["PgUp/Dn", ""],
+                ...(layout.showAllClaims ? [] : ([["PgUp/Dn", ""]] as const)),
                 ["Enter", compactRecap ? "" : "source"],
               ] as const)
             : []),
@@ -640,28 +642,62 @@ const catchUpSections: Record<CatchUpClaim["section"], string> = {
   open: "Open questions and conditions",
 };
 
-function CatchUpClaimBody({
-  text,
+const catchUpSectionsId: typeof catchUpSections = {
+  changes: "Perubahan sejak penanda",
+  state: "Status diskusi",
+  open: "Pertanyaan dan syarat terbuka",
+};
+
+function CatchUpClaims({
+  claims,
+  selected,
+  sections,
   width,
   rows,
   lineCount,
+  showAll,
 }: {
-  readonly text: string;
+  readonly claims: readonly CatchUpClaim[];
+  readonly selected: number;
+  readonly sections: typeof catchUpSections;
   readonly width: number;
   readonly rows: number;
   readonly lineCount: number;
-}): JSX.Element {
+  readonly showAll: boolean;
+}): JSX.Element | null {
   const [offset, setOffset] = useState(0);
+  const claim = claims[selected];
+  if (claim === undefined) return null;
+  if (showAll) {
+    return (
+      <>
+        {claims.map((item, index) => (
+          <Box key={index} flexDirection="column" flexShrink={0}>
+            <Text color={CYAN} bold={index === selected} wrap="truncate-end">
+              {index === selected ? "› " : "  "}
+              {index + 1}/{claims.length} · {sections[item.section]}
+            </Text>
+            <Text wrap="wrap">{captionText(item.text)}</Text>
+          </Box>
+        ))}
+      </>
+    );
+  }
   return (
-    <ScrollViewport
-      columns={width}
-      rows={rows}
-      lineCount={lineCount}
-      offset={offset}
-      setOffset={setOffset}
-    >
-      <Text wrap="wrap">{text}</Text>
-    </ScrollViewport>
+    <>
+      <Text color={CYAN} wrap="truncate-end">
+        {selected + 1}/{claims.length} · {sections[claim.section]}
+      </Text>
+      <ScrollViewport
+        columns={width}
+        rows={rows}
+        lineCount={lineCount}
+        offset={offset}
+        setOffset={setOffset}
+      >
+        <Text wrap="wrap">{captionText(claim.text)}</Text>
+      </ScrollViewport>
+    </>
   );
 }
 
@@ -672,6 +708,7 @@ function CatchUpViewBody({
   width,
   rows,
   lineCount,
+  showAll,
 }: {
   readonly view: CatchUpView;
   readonly selected: number;
@@ -679,6 +716,7 @@ function CatchUpViewBody({
   readonly width: number;
   readonly rows: number;
   readonly lineCount: number;
+  readonly showAll: boolean;
 }): JSX.Element {
   if (view.status === "unavailable")
     return (
@@ -687,10 +725,11 @@ function CatchUpViewBody({
       </Text>
     );
   const { range } = view;
-  const newer = snapshot.rows.some(
-    (row) => (row.finalized?.sequence ?? -1) > range.cutoff.sequence,
-  );
-  const claim = view.status === "ready" ? view.claims[selected] : undefined;
+  const newer =
+    (snapshot.highestEvictedFinalSequence ?? -1) > range.cutoff.sequence ||
+    snapshot.rows.some((row) => (row.finalized?.sequence ?? -1) > range.cutoff.sequence);
+  const sections =
+    range.targetLanguage.split("-")[0] === "id" ? catchUpSectionsId : catchUpSections;
   return (
     <>
       <Text color={CYAN} wrap="truncate-end">
@@ -699,22 +738,19 @@ function CatchUpViewBody({
         {newer ? " · newer" : ""} · {elapsed(range.anchor.atMs)} / {elapsed(range.coveredFrom)}–
         {elapsed(range.cutoff.atMs)}
       </Text>
-      {claim === undefined ? (
+      {view.status === "pending" ? (
         <Text dimColor>Recovering context…</Text>
       ) : (
-        <>
-          <Text color={CYAN} wrap="truncate-end">
-            {selected + 1}/{view.status === "ready" ? view.claims.length : 0} ·{" "}
-            {catchUpSections[claim.section]}
-          </Text>
-          <CatchUpClaimBody
-            key={`${selected}:${claim.text}`}
-            text={captionText(claim.text)}
-            width={width}
-            rows={rows - 3}
-            lineCount={lineCount}
-          />
-        </>
+        <CatchUpClaims
+          key={`${selected}:${view.claims[selected]?.text ?? ""}`}
+          claims={view.claims}
+          selected={selected}
+          sections={sections}
+          width={width}
+          rows={rows - 3}
+          lineCount={lineCount}
+          showAll={showAll}
+        />
       )}
     </>
   );
@@ -808,6 +844,7 @@ function TerminalApp({
             width={layout.width}
             rows={layout.bodyRows}
             lineCount={layout.recapLineCount}
+            showAll={layout.showAllClaims}
           />
         ) : history !== undefined ? (
           <HistoryView

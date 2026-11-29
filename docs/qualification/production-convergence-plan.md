@@ -178,7 +178,9 @@ lab's recap-wide turn references. The frozen labs remain evidence.
    identifiers, deadlines, conditions, and corrections. Distinguish what
    was stated from what remains unverified. Where a gap could contain an
    answer, say it was unconfirmed in available evidence.
-3. Arrows select a claim. Enter opens its cited original directly at line
+3. At viewports that fit the whole recap, show all claims together and
+   mark the selected claim. In constrained viewports use the existing
+   measured scroll viewport for the selected claim. Arrows select a claim. Enter opens its cited original directly at line
    one in the existing History viewport. For a claim with multiple
    sources, start with the first citation and make the other citations
    accessible in the same flow. `C` from a citation returns to the same
@@ -194,7 +196,10 @@ lab's recap-wide turn references. The frozen labs remain evidence.
   the anchor through the cutoff in canonical order, up to the existing
   120-caption retention and a proposed 24 KiB UTF-8 evidence payload
   ceiling. Keep whole rows. If the limit binds, use a contiguous retained
-  suffix and visibly disclose where coverage starts. If the newest eligible
+  suffix and visibly disclose where coverage starts. History keeps its
+  insertion-order retention. Its highest evicted final sequence marks
+  coverage partial when a final after the anchor has already expired.
+  If the newest eligible
   row cannot fit, offer source inspection and report insufficient usable
   input. Use existing gap tracking. If the snapshot cannot localize a
   discontinuity, show uncertainty for the requested range. Keep the recap
@@ -205,10 +210,11 @@ lab's recap-wide turn references. The frozen labs remain evidence.
 - **Claims and freshness.** A result names its request generation,
   session, anchor, cutoff, coverage, and ordered claims. Each material
   claim carries one or more in-range original occurrence and revision
-  references. A claim about a reversal cites both the earlier position
-  and its correction when both are available. Resolve them through current
-  History at publication and
-  inspection. Missing, changed, evicted, cross-session, or out-of-range
+  references. The configured translation target is the requested recap
+  language, with English for the source-only fixture. The operation
+  returns that same language tag. A claim about a reversal cites both the
+  earlier position and its correction when available. Resolve them through
+  current History at publication and inspection. Missing, changed, evicted, cross-session, or out-of-range
   references withhold the affected claim. Revalidate pending results
   against the evidence snapshot before publication and reject late or
   duplicate generations. New finals keep a visible as-of cutoff and a
@@ -324,11 +330,32 @@ Adaptive Learning are authorized. Qualification, release, and merge
 require separate decisions.
 
 For engineering review, run `pnpm build` and
-`node tooling/smoke-terminal.mjs`. Its Catch Up case runs the compiled
-transcribe port and production terminal with a hash-pinned synthetic WAV,
-local speech loopback, and an evidence-matched authored recap. Use its
-captured frames to inspect the decision condition, original citations,
-48 × 8 view, and newer-speech notice.
+`node tooling/smoke-terminal.mjs`. The English and Indonesian Catch Up
+cases use the compiled transcribe port, hash-pinned synthetic WAV,
+and evidence-matched authored claims. The Indonesian case also uses the
+existing translation adapter through local loopback and checks delayed
+publication without changing the selected original citation. Its PTY
+frames show all three claims together at 100 × 24 and the full rollout
+condition at 48 × 8.
+
+### Manual founder walkthrough
+
+Run `pnpm build && node tooling/terminal-walkthrough.mjs --catch-up`.
+Keep the loopback server open and paste the printed launch command into a
+second terminal. Start around 100 × 24. After completed review, press
+`H`, Up four times, then `M` to mark the opening caption. Use History
+first to find the cancellation, conditional Monday rollout, and unresolved
+test owner. Press `C` to compare the three authored Indonesian claims.
+Select **Status diskusi**, then press Enter for the exact English
+condition. Use `C` back to the recap, narrow to 48 × 8, and verify the
+whole conditional sentence via paging. One `Esc` returns to Live.
+Press `Q` to exit and Ctrl-C in the server terminal to close loopback.
+
+Use the walkthrough for descriptive review. Citation checks verify that
+the original occurrence and revision still resolve. Semantic entailment
+requires reading the cited originals and judging whether they support
+the claim. The authored Indonesian wording and loopback translations
+provide no model-accuracy or bilingual sign-off evidence.
 
 **Gates that remain open.** In parallel, run the structured baseline
 follow, review, and diagnosis workflow for Milestone 5. Its gate remains

@@ -219,3 +219,33 @@ export const catchUpEvidence = [
   "Cancel Friday. Pilot Monday at 10:00 WIB only if the two-worker staging test passes.",
   "Who will verify the two-worker test? The owner hasn't been confirmed.",
 ];
+
+export const catchUpAnchor = "We are discussing the release.";
+export const catchUpNewer = "The test result still has not arrived.";
+export const catchUpTranslationsId = new Map([
+  [catchUpAnchor, "Kita sedang membahas rilis."],
+  [catchUpEvidence[0], "Untuk sementara, rilis dijadwalkan Jumat pukul 18.00 WIB."],
+  [catchUpEvidence[1], "Jadwal Jumat pukul 18.00 WIB masih tentatif."],
+  [
+    catchUpEvidence[2],
+    "Batalkan jadwal Jumat. Pilot Senin pukul 10.00 WIB hanya jika uji staging dengan dua worker lulus.",
+  ],
+  [
+    catchUpEvidence[3],
+    "Siapa yang akan memverifikasi uji dengan dua worker? Penanggung jawabnya belum dikonfirmasi.",
+  ],
+  [catchUpNewer, "Hasil uji belum tersedia."],
+]);
+
+export const catchUpClaims = {
+  en: [
+    "Friday's tentative release was cancelled.",
+    "Monday 10:00 WIB pilot only if the two-worker staging test passes.",
+    "Who will verify the test? The owner is unconfirmed.",
+  ],
+  id: [
+    "Rencana rilis Jumat dibatalkan.",
+    "Pilot hari Senin pukul 10.00 WIB hanya boleh dimulai jika uji staging dengan dua worker lulus.",
+    "Siapa yang akan memverifikasi hasil uji? Penanggung jawabnya belum dikonfirmasi.",
+  ],
+};
