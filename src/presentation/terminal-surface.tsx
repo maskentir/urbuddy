@@ -54,6 +54,15 @@ export interface TerminalState {
   readonly translation: TerminalTranslation | undefined;
 }
 
+export function canMarkLastUnderstood(state: TerminalState): boolean {
+  return (
+    state.history &&
+    state.selectedId !== undefined &&
+    state.catchUp?.citation === undefined &&
+    state.understand?.citation === undefined
+  );
+}
+
 interface Viewport {
   readonly columns: number;
   readonly rows: number;
@@ -866,7 +875,7 @@ function UnderstandBody({
         {range.targetLanguage}
         {range.omitted ? " · context omitted" : ""}
         {range.uncertain ? " · uncertain" : ""}
-        {newer ? " · newer" : ""}
+        {newer ? " · newer" : ""} · {elapsed(range.cutoffAtMs)}
       </Text>
       <ScrollViewport
         columns={width}
@@ -940,7 +949,9 @@ function TerminalApp({
   useInput(
     (input, key) => {
       const action = terminalAction(input, key);
-      if (action !== undefined) onAction(action);
+      if (action === undefined) return;
+      if (action === "mark" && !canMarkLastUnderstood(state)) return;
+      onAction(action);
     },
     { isActive: isRawModeSupported },
   );

@@ -16,6 +16,7 @@ import { render } from "ink";
 import type { JSX } from "react";
 
 import {
+  canMarkLastUnderstood,
   createCaptionRowMeasure,
   createTerminalFrame,
   type TerminalAction,
@@ -68,7 +69,7 @@ export function openTerminal(
     if (catchUp === undefined || current === undefined) return false;
     switch (action) {
       case "mark": {
-        if (!state.history || current.citation !== undefined) return true;
+        if (!canMarkLastUnderstood(state)) return true;
         const row = state.snapshot.rows.find((item) => item.id === state.selectedId);
         const anchor = row === undefined ? undefined : catchUpPosition(row);
         if (anchor !== undefined) state = { ...state, catchUp: { ...current, anchor } };

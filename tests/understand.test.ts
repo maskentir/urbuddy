@@ -1,5 +1,5 @@
 import { createAssistanceSlot } from "@modules/session/assistance";
-import type { Caption, CaptionSnapshot } from "@modules/session/captions";
+import { CaptionHistory, type Caption, type CaptionSnapshot } from "@modules/session/captions";
 import { catchUpPosition, createCatchUpSession } from "@modules/session/catch-up";
 import {
   captureUnderstand,
@@ -137,6 +137,119 @@ test("keeps the bounded evidence window and marks omitted or uncertain context",
     ),
   };
   expect(captureUnderstand("meeting", 1, "id", source, large)).toBeUndefined();
+});
+
+function longSession(): CaptionHistory {
+  const history = new CaptionHistory(false);
+  for (let seq = 0; seq < 130; seq += 1) {
+    history.accept(
+      {
+        type: "applied",
+        sessionId: "meeting",
+        streamId: "speech",
+        seq,
+        kind: "final",
+        utteranceId: `turn-${seq}`,
+        revision: 1,
+        text: `Turn ${seq}`,
+      },
+      seq * 1000,
+    );
+  }
+  return history;
+}
+
+test("keeps a long session interpretable when only unrelated old evidence was evicted", () => {
+  const snapshot = longSession().snapshot();
+  expect(snapshot.rows).toHaveLength(120);
+  expect(snapshot.dropped).toBe(10);
+  expect(snapshot.highestEvictedFinalSequence).toBe(9);
+  const selected = snapshot.rows[60] && catchUpPosition(snapshot.rows[60]);
+  const support = snapshot.rows[59];
+  if (!selected || !support) throw new Error("Expected selected context");
+  const request = captureUnderstand("meeting", 1, "id", selected, snapshot);
+  if (!request) throw new Error("Expected request");
+  expect(request).toMatchObject({ uncertain: false });
+  const response = {
+    sessionId: request.sessionId,
+    generation: request.generation,
+    targetLanguage: request.targetLanguage,
+    cutoff: request.cutoff,
+    selected,
+    quote: "Turn 70",
+    claims: [
+      {
+        kind: "inferred",
+        text: "The speaker may be carrying the topic forward.",
+        citations: [selected, support].map(({ id, revision }) => ({ id, revision })),
+      },
+    ],
+  };
+  const view = readUnderstand(request, response, snapshot);
+  if (!view) throw new Error("Expected interpretation");
+  expect(view).toMatchObject({ status: "ready", range: { uncertain: false } });
+  expect(retainUnderstand(view, snapshot)).toMatchObject({
+    status: "ready",
+    range: { uncertain: false },
+    claims: [{ kind: "inferred" }],
+  });
+});
+
+test("keeps eviction uncertainty when the window overlaps, the coverage is ambiguous or a gap is unlocalized", () => {
+  const snapshot = longSession().snapshot();
+  const selected = snapshot.rows[60] && catchUpPosition(snapshot.rows[60]);
+  const oldest = snapshot.rows[2] && catchUpPosition(snapshot.rows[2]);
+  if (!selected || !oldest) throw new Error("Expected selected context");
+  expect(
+    captureUnderstand("meeting", 1, "id", selected, {
+      ...snapshot,
+      highestEvictedFinalSequence: 68,
+    }),
+  ).toMatchObject({ uncertain: true });
+  expect(
+    captureUnderstand("meeting", 1, "id", selected, {
+      ...snapshot,
+      highestEvictedFinalSequence: 66,
+    }),
+  ).toMatchObject({ uncertain: true });
+  expect(captureUnderstand("meeting", 1, "id", oldest, snapshot)).toMatchObject({
+    uncertain: true,
+  });
+  expect(captureUnderstand("meeting", 1, "id", selected, { ...snapshot, gaps: 1 })).toMatchObject({
+    uncertain: true,
+  });
+});
+
+test("withholds a claim whose supporting evidence left the retained history", () => {
+  const snapshot = longSession().snapshot();
+  const selected = snapshot.rows[60] && catchUpPosition(snapshot.rows[60]);
+  const support = snapshot.rows[59];
+  if (!selected || !support) throw new Error("Expected selected context");
+  const request = captureUnderstand("meeting", 1, "id", selected, snapshot);
+  if (!request) throw new Error("Expected request");
+  const response = {
+    sessionId: request.sessionId,
+    generation: request.generation,
+    targetLanguage: request.targetLanguage,
+    cutoff: request.cutoff,
+    selected,
+    quote: "Turn 70",
+    claims: [
+      {
+        kind: "inferred",
+        text: "The speaker may be carrying the topic forward.",
+        citations: [selected, support].map(({ id, revision }) => ({ id, revision })),
+      },
+    ],
+  };
+  const view = readUnderstand(request, response, snapshot);
+  if (!view) throw new Error("Expected interpretation");
+  expect(view).toMatchObject({ status: "ready" });
+  const evicted = {
+    ...snapshot,
+    rows: snapshot.rows.filter((row) => row.id !== support.id),
+  };
+  expect(retainUnderstand(view, evicted)).toMatchObject({ status: "unavailable" });
 });
 
 test("a late Understand result cannot publish or free capacity before settlement", async () => {

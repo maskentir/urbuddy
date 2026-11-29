@@ -575,3 +575,114 @@ test("keeps a cited Catch Up claim, range and Live controls together at 48 × 8"
   expect(wide).toContain("The owner is unconfirmed.");
   expect(wide).toContain("› 2/3 · Discussion state");
 });
+
+test("shows the explanation cutoff time and keeps the newer and uncertainty notices at 48 × 8", () => {
+  const selected = { id: "selected", revision: 1, sequence: 3, atMs: 3000 };
+  const state = makeState(
+    makeSnapshot([row("selected", "Turn seven", { state: "unavailable" }, true, 3000)], {
+      status: "completed",
+      highestEvictedFinalSequence: 9,
+    }),
+    {
+      understand: {
+        source: selected,
+        citation: undefined,
+        view: {
+          status: "ready",
+          range: {
+            selected,
+            cutoff: 3,
+            cutoffAtMs: 42_000,
+            targetLanguage: "id",
+            omitted: true,
+            uncertain: true,
+          },
+          quote: "hold off",
+          claims: [
+            {
+              kind: "stated",
+              text: "Pembicara bertanya.",
+              citations: [{ id: "selected", revision: 1 }],
+            },
+          ],
+          evidence: [{ id: "selected", revision: 1 }],
+        },
+      },
+    },
+  );
+  const narrow = render(state, { columns: 48, rows: 8, lines: [] }).lines.join("\n");
+  expect(narrow).toContain("+0:42");
+  expect(narrow).toContain("uncertain");
+  expect(narrow).toContain("newer");
+  const wide = render(state, { columns: 100, rows: 24, lines: [] }).lines.join("\n");
+  expect(wide).toContain("+0:42");
+  expect(wide).toContain("context omitted");
+  expect(wide).toContain("uncertain");
+  expect(wide).toContain("newer");
+});
+
+const explainView = {
+  status: "ready" as const,
+  range: {
+    selected: { id: "selected", revision: 1, sequence: 3, atMs: 3000 },
+    cutoff: 3,
+    cutoffAtMs: 3000,
+    targetLanguage: "id",
+    omitted: false,
+    uncertain: false,
+  },
+  quote: "hold off",
+  claims: [
+    {
+      kind: "stated" as const,
+      text: "Pembicara bertanya.",
+      citations: [{ id: "selected", revision: 1 }],
+    },
+  ],
+  evidence: [{ id: "selected", revision: 1 }],
+};
+
+test("offers the mark action for an eligible History selection", async () => {
+  const actions = vi.fn();
+  const viewport = { columns: 100, rows: 24 };
+  const ui = renderInteractive(
+    createTerminalFrame(
+      makeState(makeSnapshot([row("selected", "Turn seven", { state: "unavailable" })]), {
+        selectedId: "selected",
+      }),
+      viewport,
+      actions,
+    ),
+  );
+  try {
+    ui.stdin.write("m\u001b[B");
+    await vi.waitFor(() => expect(actions.mock.calls).toEqual([["mark"], ["down"]]));
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("withholds the mark action while an Understand citation is inspected", async () => {
+  const actions = vi.fn();
+  const viewport = { columns: 100, rows: 24 };
+  const ui = renderInteractive(
+    createTerminalFrame(
+      makeState(makeSnapshot([row("selected", "Turn seven", { state: "unavailable" })]), {
+        selectedId: "selected",
+        understand: {
+          source: explainView.range.selected,
+          citation: 0,
+          view: explainView,
+        },
+      }),
+      viewport,
+      actions,
+    ),
+  );
+  try {
+    ui.stdin.write("m\u001b[B");
+    await vi.waitFor(() => expect(actions.mock.calls).toEqual([["down"]]));
+  } finally {
+    ui.unmount();
+  }
+});

@@ -35,6 +35,7 @@ type EvidenceRow = CatchUpPosition & { readonly text: string };
 interface UnderstandRange {
   readonly selected: CatchUpPosition;
   readonly cutoff: number;
+  readonly cutoffAtMs: number;
   readonly targetLanguage: string;
   readonly omitted: boolean;
   readonly uncertain: boolean;
@@ -59,6 +60,36 @@ export type UnderstandView =
       readonly evidence: readonly CatchUpCitation[];
     };
 
+const CONTEXT_FINALS = 4;
+
+function retainedFinals(snapshot: CaptionSnapshot): EvidenceRow[] {
+  return snapshot.rows
+    .flatMap((row) => {
+      const position = catchUpPosition(row);
+      return position ? [{ ...position, text: row.text }] : [];
+    })
+    .sort((left, right) => left.sequence - right.sequence);
+}
+
+function evictionReachesWindow(
+  evicted: number,
+  finals: readonly EvidenceRow[],
+  index: number,
+): boolean {
+  if (evicted < 0) return false;
+  if (index < 0) return true;
+  const earliest = finals[Math.max(0, index - CONTEXT_FINALS)];
+  if (earliest === undefined) return true;
+  if (evicted >= earliest.sequence) return true;
+  return index < CONTEXT_FINALS;
+}
+
+function evictionUncertain(snapshot: CaptionSnapshot, selected: CatchUpPosition): boolean {
+  const finals = retainedFinals(snapshot);
+  const index = finals.findIndex((row) => samePosition(row, selected));
+  return evictionReachesWindow(snapshot.highestEvictedFinalSequence ?? -1, finals, index);
+}
+
 export function captureUnderstand(
   sessionId: string,
   generation: number,
@@ -66,20 +97,17 @@ export function captureUnderstand(
   selected: CatchUpPosition,
   snapshot: CaptionSnapshot,
 ): UnderstandRequest | undefined {
-  const finals = snapshot.rows
-    .flatMap((row) => {
-      const position = catchUpPosition(row);
-      return position ? [{ ...position, text: row.text }] : [];
-    })
-    .sort((left, right) => left.sequence - right.sequence);
+  const finals = retainedFinals(snapshot);
   const index = finals.findIndex((row) => samePosition(row, selected));
   const source = finals[index];
-  const cutoff = finals.at(-1)?.sequence;
-  if (source === undefined || cutoff === undefined) return undefined;
+  const latest = finals.at(-1);
+  const cutoff = latest?.sequence;
+  const cutoffAtMs = latest?.atMs;
+  if (source === undefined || cutoff === undefined || cutoffAtMs === undefined) return undefined;
   const limit = 8 * 1024;
   let bytes = 2 + Buffer.byteLength(JSON.stringify(source));
   if (bytes > limit) return undefined;
-  const before = finals.slice(Math.max(0, index - 4), index);
+  const before = finals.slice(Math.max(0, index - CONTEXT_FINALS), index);
   const next = finals[index + 1];
   const candidates = [...(next ? [next] : []), ...before.toReversed()];
   const evidence = [source];
@@ -94,8 +122,11 @@ export function captureUnderstand(
     targetLanguage,
     selected,
     cutoff,
+    cutoffAtMs,
     omitted: finals.length > evidence.length || snapshot.dropped > 0,
-    uncertain: snapshot.gaps > 0 || (snapshot.highestEvictedFinalSequence ?? -1) >= 0,
+    uncertain:
+      snapshot.gaps > 0 ||
+      evictionReachesWindow(snapshot.highestEvictedFinalSequence ?? -1, finals, index),
     evidence: evidence.sort((left, right) => left.sequence - right.sequence),
   };
 }
@@ -132,6 +163,7 @@ export function readUnderstand(
       range: {
         selected,
         cutoff,
+        cutoffAtMs: request.cutoffAtMs,
         targetLanguage,
         omitted: request.omitted || scoped.length !== claims.length,
         uncertain: request.uncertain,
@@ -153,7 +185,7 @@ export function retainUnderstand(view: UnderstandView, snapshot: CaptionSnapshot
   const uncertain =
     view.range.uncertain ||
     snapshot.gaps > 0 ||
-    (snapshot.highestEvictedFinalSequence ?? -1) >= 0 ||
+    evictionUncertain(snapshot, view.range.selected) ||
     missing;
   const claims = view.claims.filter(
     (claim) =>
