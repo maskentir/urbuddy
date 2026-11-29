@@ -17,6 +17,7 @@ export interface Caption {
   readonly text: string;
   readonly final: boolean;
   readonly atMs: number;
+  readonly finalized?: { readonly sequence: number; readonly atMs: number };
   readonly translation: CaptionTranslation;
 }
 
@@ -58,6 +59,7 @@ export class CaptionHistory {
       text: output.text,
       final,
       atMs: previous?.atMs ?? atMs,
+      ...(final ? { finalized: { sequence: output.seq, atMs } } : {}),
       translation,
     };
     if (index >= 0) {

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import stripAnsi from "strip-ansi";
 
 import {
+  catchUpEvidence,
   makeWavFixture,
   mergedSource,
   mergedTranslation,
@@ -21,6 +22,7 @@ import {
 import { TerminalViewport } from "./terminal-viewport.mjs";
 
 const cli = fileURLToPath(new URL("../dist/bootstrap/main.js", import.meta.url));
+const catchUpEntry = fileURLToPath(new URL("./catch-up-smoke-entry.mjs", import.meta.url));
 const evidenceRoot =
   process.env.URBUDDY_TERMINAL_EVIDENCE ?? mkdtempSync(join(tmpdir(), "urbuddy-terminal-"));
 mkdirSync(evidenceRoot, { recursive: true });
@@ -66,6 +68,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
 async function runCase(name, fixture) {
   const changes = new EventEmitter();
   const walkthrough = name === "walkthrough";
+  const catchUp = name === "catch-up";
   const secondSource = "Call the warehouse before the second gate closes.";
   const secondTranslation = "Telepon gudang sebelum gerbang kedua ditutup.";
   const sourceText = name === "normal" || name === "provider-failure" ? mergedSource : shortSource;
@@ -85,13 +88,17 @@ async function runCase(name, fixture) {
       "-c",
       relay,
       process.execPath,
-      cli,
-      "--allow-egress",
-      "transcribe",
-      "--file",
-      fixture.path,
-      "--translate",
-      "--interactive",
+      ...(catchUp
+        ? [catchUpEntry, fixture.path]
+        : [
+            cli,
+            "--allow-egress",
+            "transcribe",
+            "--file",
+            fixture.path,
+            "--translate",
+            "--interactive",
+          ]),
     ],
     {
       env: {
@@ -206,6 +213,59 @@ async function runCase(name, fixture) {
   try {
     await wait("source partial rendered", () => latestFrame().includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
+    if (catchUp) {
+      await commandAndWait("c", "M mark last understood");
+      await commandAndWait("\x1b", "live · listening");
+      muse.final("We are discussing the release.");
+      await wait("anchor final rendered", () =>
+        latestFrame().includes("We are discussing the release."),
+      );
+      await commandAndWait("h", "History · 1/1 · original");
+      await commandAndWait("m", "last understood");
+      for (const [index, text] of catchUpEvidence.entries()) {
+        muse.turn(index + 2, text, undefined, 150 + 100 * index);
+      }
+      await wait("new finals retain the mark", () => latestFrame().includes("last understood"));
+      await commandAndWait("c", "Recovering context");
+      await wait("semantic recap rendered", () =>
+        latestFrame().includes("Friday's tentative release was cancelled."),
+      );
+      await commandAndWait("\r", "Citation 1/3 · original");
+      assert(latestFrame().includes(catchUpEvidence[0]));
+      await commandAndWait("\x1b[B", "Citation 2/3 · original");
+      assert(latestFrame().includes(catchUpEvidence[1]));
+      await commandAndWait("c", "Since your mark");
+      await commandAndWait("\x1b[B", "Discussion state");
+      assert(latestFrame().includes("only if the two-worker staging test passes."));
+      await resize(8, 48, "Discussion state");
+      assert(latestFrame().includes("Esc live") && latestFrame().includes("q stop"));
+      await inspect(
+        "narrow-catch-up",
+        "Monday 10:00 WIB pilot only if the two-worker staging test passes.",
+      );
+      await commandAndWait("\x1b[B", "Open questions and conditions");
+      muse.turn(6, "The test result still has not arrived.", undefined, 600);
+      await wait("newer speech is disclosed", () => latestFrame().includes("newer"));
+      assert(latestFrame().includes("Open questions and conditions"));
+      frame("newer-coverage");
+      await commandAndWait("\x1b", "live · listening");
+      await wait("live returns to newest source", () =>
+        latestFrame().includes("The test result still has not arrived."),
+      );
+      await commandAndWait("c", "Insufficient verified evidence");
+      await wait("source input ended", () =>
+        muse.events.some((event) => event.type === "input-ended"),
+      );
+      muse.complete();
+      await wait("completed review", () => latestFrame().includes("completed review"));
+      await commandAndWait("h", "History · 6/6 · original");
+      command("q");
+      assert.deepEqual(await close, [0, null]);
+      assert(!screen.alternate && screen.cursorVisible);
+      assert.equal(screen.alternateScrolls, 0);
+      assert.equal(translator.requests.length, 0);
+      return { name, checked, status: child.exitCode, sourceEvents: muse.events };
+    }
     if (walkthrough) {
       assert.equal(
         latestFrame().split("\n")[0]?.indexOf("urbuddy"),
@@ -467,7 +527,7 @@ async function runCase(name, fixture) {
 const fixture = makeWavFixture(evidenceRoot);
 assert.equal(fixture.pcmSha256, "f2a7976c8cf240b27df7b8201ae31040a67b319479d25073c83c8d786f1e3a28");
 const results = [];
-const cases = ["walkthrough", "normal", "provider-failure", "q", "ctrl-c", "reconnect"];
+const cases = ["walkthrough", "normal", "provider-failure", "q", "ctrl-c", "reconnect", "catch-up"];
 for (const name of cases) {
   results.push(await runCase(name, fixture));
 }

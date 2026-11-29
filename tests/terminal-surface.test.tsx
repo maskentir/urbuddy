@@ -522,3 +522,41 @@ describe("production terminal surface", () => {
     expect(output).not.toContain("Source 79");
   });
 });
+
+test("keeps a cited Catch Up claim, range and Live controls together at 48 × 8", () => {
+  const anchor = { id: "first", revision: 1, sequence: 0, atMs: 1000 };
+  const view = render(
+    makeState(makeSnapshot([], { gaps: 2, status: "completed" }), {
+      catchUp: {
+        anchor,
+        selected: 0,
+        citation: undefined,
+        view: {
+          status: "ready",
+          evidence: [{ id: "decision", revision: 2 }],
+          range: {
+            anchor,
+            cutoff: { id: "decision", revision: 2, sequence: 3, atMs: 3000 },
+            coveredFrom: 2000,
+            anchorAvailable: true,
+            partial: true,
+            uncertain: true,
+          },
+          claims: [
+            {
+              section: "state",
+              text: "Pilot only if both tests pass.",
+              citations: [{ id: "decision", revision: 2 }],
+            },
+          ],
+        },
+      },
+      notices: [{ compact: "Disclosure · full text on exit", full: "Synthetic disclosure" }],
+    }),
+    { columns: 48, rows: 8, lines: [] },
+  );
+  expect(view.lines.join("\n")).toContain("Discussion state");
+  expect(view.lines.join("\n")).toContain("Pilot only if both tests pass.");
+  expect(view.lines.join("\n")).toContain("partial");
+  expect(view.lines.join("\n")).toContain("Esc live");
+});

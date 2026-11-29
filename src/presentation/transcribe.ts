@@ -21,6 +21,11 @@ import {
   type TranscriptionSummary,
 } from "@modules/perception/speech";
 import { CaptionHistory } from "@modules/session/captions";
+import {
+  createCatchUpSession,
+  type CatchUpOperation,
+  type CatchUpSession,
+} from "@modules/session/catch-up";
 import { acceptedTranscript } from "@modules/session/events";
 import { SessionAdmission } from "@modules/session/runtime";
 import { stripFormatting } from "@platform/output";
@@ -59,7 +64,9 @@ export interface TranscribeDeps {
     initial: TerminalState,
     stop: () => void,
     cancel: () => void,
+    catchUp?: CatchUpSession,
   ) => TerminalHandle;
+  readonly offlineCatchUp?: CatchUpOperation;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly loopbackEndpoint: boolean;
   readonly translationLoopbackEndpoint: boolean;
@@ -164,6 +171,14 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
     const translationSignal = AbortSignal.any([signal, translationController.signal]);
     const captions =
       input.interactive === true ? new CaptionHistory(translationConfig.enabled) : undefined;
+    const sessionId = deps.sessionId ?? "transcribe";
+    const catchUp =
+      captions === undefined ||
+      input.file === undefined ||
+      !deps.loopbackEndpoint ||
+      deps.offlineCatchUp === undefined
+        ? undefined
+        : createCatchUpSession(sessionId, () => captions.snapshot(), deps.offlineCatchUp, signal);
     const notices: Disclosure[] = [];
     let terminal: TerminalHandle | undefined;
     const refresh = (): void => {
@@ -293,6 +308,7 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
             stop.abort();
           },
           () => stop.abort(),
+          catchUp,
         );
       }
       let source: CaptureSource;
@@ -330,7 +346,7 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
           captions?.gap(`${event.reason}: ${event.detail}`);
         } else {
           const { output } = admission.accept({
-            sessionId: deps.sessionId ?? "transcribe",
+            sessionId,
             streamId: "speech",
             seq: sequence++,
             kind: event.type,
@@ -431,7 +447,13 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
     } catch (thrown: unknown) {
       return await fail(toAppError(thrown, "transcription failed"));
     } finally {
-      await terminal?.close();
+      try {
+        if ((await catchUp?.close()) === false) {
+          throw appError("INTERNAL", "Catch Up cleanup incomplete");
+        }
+      } finally {
+        await terminal?.close();
+      }
     }
   };
 }

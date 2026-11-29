@@ -212,3 +212,10 @@ export function startTranslation(changes, fail, translatedText, releaseAfterMs) 
     },
   };
 }
+
+export const catchUpEvidence = [
+  "Tentatively Friday at 18:00 WIB.",
+  "Friday at 18:00 WIB was tentative.",
+  "Cancel Friday. Pilot Monday at 10:00 WIB only if the two-worker staging test passes.",
+  "Who will verify the two-worker test? The owner hasn't been confirmed.",
+];
