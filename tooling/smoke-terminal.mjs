@@ -226,10 +226,34 @@ async function runCase(name, fixture) {
     await wait("source partial rendered", () => latestFrame().includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
     if (understand) {
-      muse.final(understandTurns[0].source);
-      for (const [index, turn] of understandTurns.slice(1).entries()) {
-        muse.turn(index + 2, turn.source, undefined, 150 + 100 * index);
+      const [opening, vet, ...remaining] = understandTurns;
+      muse.final(opening.source);
+      muse.turn(2, vet.source, undefined, 150);
+      await wait("live vet caption", () => {
+        const current = latestFrame();
+        return current.includes(vet.source) || current.includes(vet.translation);
+      });
+      await commandAndWait("h", "History · 2/2 ·");
+      command("u");
+      await wait("Understand opens on the live selected final", () => {
+        const current = latestFrame();
+        return current.includes("Understand · listening") && current.includes("Periksa kelayakan");
+      });
+      for (const [index, turn] of remaining.entries()) {
+        muse.turn(index + 3, turn.source, undefined, 250 + 100 * index);
       }
+      await wait("live explanation stays selected when newer finals arrive", () => {
+        const current = latestFrame();
+        return (
+          current.includes("Understand · listening") &&
+          current.includes(" · newer") &&
+          current.includes("Periksa kelayakan")
+        );
+      });
+      frame("live-newer");
+      await commandAndWait("\r", "Understand source 1/2 · original");
+      assert(latestFrame().includes(vet.source));
+      await commandAndWait("\x1b", "live · listening");
       await wait("synthetic WAV settled", () =>
         muse.events.some((event) => event.type === "input-ended"),
       );
@@ -310,7 +334,10 @@ async function runCase(name, fixture) {
       for (const [index, text] of catchUpEvidence.entries()) {
         muse.turn(index + 2, text, undefined, 150 + 100 * index);
       }
-      await wait("new finals retain the mark", () => latestFrame().includes("last understood"));
+      await wait("all new finals arrive without moving the mark", () => {
+        const current = latestFrame();
+        return current.includes("last understood") && current.includes("5 untranslated");
+      });
       await commandAndWait("c", "Recovering context");
       await wait("all three recap claims fit at 100 × 24", () =>
         [change, decision, open].every((claim) => current().includes(claim)),
