@@ -153,12 +153,25 @@ const has =
 const either = (turn) => (current) =>
   current.includes(turn.source) || current.includes(turn.translation);
 const mode = (text) => (current) => current.slice(0, 140).includes(text);
-const narrow = (text) => (current) => {
-  const lines = frame()
-    .split("\n")
-    .filter((line) => line.trim());
-  return lines.length <= 8 && lines.every((line) => line.length <= 48) && current.includes(text);
-};
+const narrow =
+  (...texts) =>
+  (current) => {
+    const lines =
+      current === ""
+        ? []
+        : frame()
+            .split("\n")
+            .filter((line) => line.trim());
+    if (
+      !lines[0]?.includes("urbuddy") ||
+      lines.length > 8 ||
+      lines.some((line) => line.length > 48)
+    )
+      return false;
+    const visible = flat(lines.join("\n"));
+    for (const text of texts) assert(visible.includes(text), `first 48 × 8 frame lacks ${text}`);
+    return true;
+  };
 const press = async (data, label, predicate) => {
   const after = evidence.output.length;
   key(data);
@@ -198,7 +211,11 @@ try {
     has("Perubahan sejak penanda", "Rencana rilis Jumat dibatalkan"),
   );
   await expect("2 recap discloses newer speech", has("newer"));
-  await press([8, 48], "2 recap at 48x8", narrow("Perubahan"));
+  await press(
+    [8, 48],
+    "2 recap at 48x8 shows coverage and the first claim",
+    narrow("newer · covers +0:01–+0:01", "Rencana rilis Jumat dibatalkan."),
+  );
   await press([24, 100], "2 recap restored", has("Perubahan sejak penanda"));
   await press(
     "\r",
@@ -250,7 +267,11 @@ try {
     "4 understand by noon",
     (current) => mode("Understand")(current) && current.includes("Dinyatakan"),
   );
-  await press([8, 48], "4 understand at 48x8", narrow("as of"));
+  await press(
+    [8, 48],
+    "4 understand at 48x8 shows the claim first",
+    narrow("as of", "“by noon”", "Dinyatakan · Saya akan mengirim"),
+  );
   await press([24, 100], "4 understand restored", mode("Understand"));
   release();
   await expect(
@@ -292,7 +313,11 @@ try {
       await press("\r", "5 grounded source", has("Respond source 1/2"));
       await press("\x1b[B", "5 grounded support is the correction", has(correction.source));
       await press("r", "5 back to the reply", mode("Respond"));
-      await press([8, 48], "5 respond at 48x8", narrow("Respond"));
+      await press(
+        [8, 48],
+        "5 respond at 48x8 shows the reply first",
+        narrow("Jawaban berbasis bukti", "Saran (EN) · No. Tuesday is possible"),
+      );
       await press([24, 100], "5 respond restored", mode("Respond"));
     }
     await press("\x1b", `5 back to live from ${turn.outcome}`, mode(`live · ${phase}`));

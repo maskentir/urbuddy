@@ -264,7 +264,7 @@ async function runCase(name, fixture) {
           assert(current().includes(correction.source));
           await commandAndWait("r", "Respond · completed review");
           await resize(8, 48, "q exit");
-          const body = `Pertanyaan · ${turn.source} Saran (EN) · ${turn.reply} Makna · ${turn.explanation}`;
+          const body = `Saran (EN) · ${turn.reply} Makna · ${turn.explanation} Pertanyaan · ${turn.source}`;
           await inspect("narrow-condition", body);
           assert(current().includes("Esc live") && current().includes("q exit"));
           await resize(24, 100, "Respond · completed review");
@@ -362,7 +362,7 @@ async function runCase(name, fixture) {
           assert(latestFrame().includes("Esc live") && latestFrame().includes("q exit"));
           await commandAndWait("u", "Understand · completed review");
           assert.match(latestFrame(), /as of \+\d+:\d{2}/);
-          await inspect("narrow-condition", "by noon Dinyatakan · " + turn.claims[0][1]);
+          await inspect("narrow-condition", "Dinyatakan · " + turn.claims[0][1]);
           assert(latestFrame().includes("Esc live") && latestFrame().includes("q exit"));
           await resize(24, 100, "Understand · completed review");
         }
