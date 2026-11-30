@@ -59,13 +59,12 @@ export function captureNearbyEvidence(
     if (bytes > limit) break;
     evidence.push(row);
   }
+  const evicted = evictionReachesWindow(snapshot.highestEvictedFinalSequence ?? -1, finals, index);
   return {
     cutoff,
     cutoffAtMs,
-    omitted: finals.length > evidence.length || snapshot.dropped > 0,
-    uncertain:
-      snapshot.gaps > 0 ||
-      evictionReachesWindow(snapshot.highestEvictedFinalSequence ?? -1, finals, index),
+    omitted: evidence.length < 1 + candidates.length || evicted,
+    uncertain: snapshot.gaps > 0 || evicted,
     evidence: evidence.sort((left, right) => left.sequence - right.sequence),
   };
 }

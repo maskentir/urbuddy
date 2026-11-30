@@ -110,7 +110,7 @@ test("Catch Up and Understand cannot overlap, even while cancellation settles", 
   await slot.close();
 });
 
-test("keeps the bounded evidence window and marks omitted or uncertain context", () => {
+test("keeps the bounded evidence window and marks a gap as uncertain, not omitted", () => {
   const moreRows = [
     ...Array.from({ length: 5 }, (_, index) => caption("old-" + index, index, "Old")),
     caption("selected", 5, "Roll it back."),
@@ -129,7 +129,7 @@ test("keeps the bounded evidence window and marks omitted or uncertain context",
     "selected",
     "first-next",
   ]);
-  expect(request).toMatchObject({ omitted: true, uncertain: true });
+  expect(request).toMatchObject({ omitted: false, uncertain: true });
   const large = {
     ...current,
     rows: current.rows.map((row) =>
@@ -325,4 +325,41 @@ test("signals the deadline and holds the shared slot until the operation complet
   await Promise.resolve();
   expect(slot.busy).toBe(false);
   expect(observed).toEqual(["unavailable"]);
+});
+
+test("does not report the designed context bound of a long session as omitted context", () => {
+  const snapshot = longSession().snapshot();
+  const selected = snapshot.rows[60] && catchUpPosition(snapshot.rows[60]);
+  if (!selected) throw new Error("Expected selected context");
+  expect(captureUnderstand("meeting", 1, "id", selected, snapshot)).toMatchObject({
+    omitted: false,
+    uncertain: false,
+  });
+});
+
+test("reports omitted context when the byte budget or eviction removes evidence from the window", () => {
+  const rows = [
+    ...Array.from({ length: 4 }, (_, index) => caption(`before-${index}`, index, "x".repeat(3000))),
+    caption("selected", 4, "Could we hold off?"),
+    caption("next", 5, "y".repeat(3000)),
+  ];
+  const truncated = { ...snapshot, rows };
+  const source = rows[4] && catchUpPosition(rows[4]);
+  if (!source) throw new Error("Expected selected original");
+  const request = captureUnderstand("meeting", 1, "id", source, truncated);
+  expect(request?.evidence.length).toBeLessThan(rows.length);
+  expect(request).toMatchObject({ omitted: true });
+  const long = longSession().snapshot();
+  const oldest = long.rows[2] && catchUpPosition(long.rows[2]);
+  if (!oldest) throw new Error("Expected retained oldest context");
+  expect(captureUnderstand("meeting", 1, "id", oldest, long)).toMatchObject({
+    omitted: true,
+    uncertain: true,
+  });
+});
+
+test("does not report a session start with fewer preceding finals as omitted context", () => {
+  expect(captureUnderstand("meeting", 1, "id", selected, snapshot)).toMatchObject({
+    omitted: false,
+  });
 });

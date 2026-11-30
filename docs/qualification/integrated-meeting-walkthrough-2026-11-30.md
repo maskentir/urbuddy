@@ -157,6 +157,10 @@ Tracked in one consolidated issue (see the pull request):
 3. The Catch Up range line `range · newer · +0:00 / +0:01–+0:01` is not
    understandable without knowing the implementation.
 
+Status: issue #22 corrects all three. The machine-paced check now asserts
+the coverage line, the first explanation claim, and the suggested reply on
+the first 48 × 8 frame.
+
 ## Not verified
 
 - Human usability of the walkthrough.

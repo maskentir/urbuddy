@@ -1,4 +1,6 @@
 import type { Caption, CaptionSnapshot } from "@modules/session/captions";
+import type { CatchUpView } from "@modules/session/catch-up";
+import type { RespondView } from "@modules/session/respond";
 import {
   createCaptionRowMeasure,
   createTerminalFrame,
@@ -686,4 +688,164 @@ test("withholds the mark action while an Understand citation is inspected", asyn
   } finally {
     ui.unmount();
   }
+});
+
+function firstBodyLine(lines: readonly string[], header: string): string | undefined {
+  const index = lines.findIndex((line) => line.includes(header));
+  return lines[index + 1]?.trim();
+}
+
+const constrained = { columns: 48, rows: 8, lines: [] };
+const notices = [{ compact: "Disclosure · full text on exit", full: "Synthetic disclosure" }];
+
+test("shows the first explanation claim on the first 48 × 8 frame with every qualifier", () => {
+  const selected = { id: "selected", revision: 1, sequence: 3, atMs: 3000 };
+  const state = makeState(
+    makeSnapshot([row("selected", "Could we hold off?", { state: "unavailable" }, true, 3000)], {
+      highestEvictedFinalSequence: 9,
+    }),
+    {
+      notices,
+      understand: {
+        source: selected,
+        citation: undefined,
+        view: {
+          ...explainView,
+          range: { ...explainView.range, omitted: true, uncertain: true },
+          claims: [
+            ...explainView.claims,
+            {
+              kind: "unknown",
+              text: "Belum ada keputusan.",
+              citations: [{ id: "selected", revision: 1 }],
+            },
+          ],
+        },
+      },
+    },
+  );
+  const lines = render(state, constrained).lines;
+  const header = lines.find((line) => line.includes("as of +0:03")) ?? "";
+  expect(header).toContain("omitted");
+  expect(header).toContain("uncertain");
+  expect(header).toContain("newer");
+  expect(firstBodyLine(lines, "as of +0:03")).toBe("Dinyatakan · Pembicara bertanya.");
+  const common = makeState(
+    makeSnapshot([row("selected", "Could we hold off?", { state: "unavailable" }, true, 3000)]),
+    { notices, understand: { source: selected, citation: undefined, view: explainView } },
+  );
+  const commonLines = render(common, constrained).lines;
+  expect(commonLines.find((line) => line.includes("as of +0:03"))?.trim()).toBe(
+    "as of +0:03 · “hold off”",
+  );
+  expect(firstBodyLine(commonLines, "as of +0:03")).toBe("Dinyatakan · Pembicara bertanya.");
+  const wide = render(state, { columns: 100, rows: 24, lines: [] }).lines.join("\n");
+  expect(wide).toContain("hold off");
+  expect(wide).toContain("Belum diketahui · Belum ada keputusan.");
+});
+
+const question = { id: "question", revision: 1, sequence: 4, atMs: 4000 };
+const respondReady = {
+  status: "ready" as const,
+  selected: question,
+  cutoff: 4,
+  gaps: 0,
+  evidence: [{ id: "question", revision: 1 }],
+  omitted: true,
+  uncertain: false,
+  explanation: "Senin tidak memungkinkan. Selasa hanya jika uji staging lulus.",
+  citations: [{ id: "question", revision: 1 }],
+};
+
+function respondState(view: RespondView): TerminalState {
+  return makeState(
+    makeSnapshot([
+      row(
+        "question",
+        "Could the pilot still start on Monday after the review?",
+        { state: "unavailable" },
+        true,
+        4000,
+      ),
+    ]),
+    { notices, respond: { view, citation: undefined } },
+  );
+}
+
+test("shows the suggested reply on the first 48 × 8 frame", () => {
+  const lines = render(
+    respondState({
+      ...respondReady,
+      outcome: "grounded",
+      reply: "No. Tuesday only if staging passes.",
+    }),
+    constrained,
+  ).lines;
+  expect(lines.join("\n")).toContain("terbatas");
+  expect(firstBodyLine(lines, "Jawaban berbasis bukti")).toMatch(
+    /^Saran \(EN\) · No\. Tuesday only if staging/,
+  );
+});
+
+test("shows the needs-input instruction on the first 48 × 8 frame without a reply", () => {
+  const lines = render(
+    respondState({ ...respondReady, outcome: "needs-user-input" }),
+    constrained,
+  ).lines;
+  expect(firstBodyLine(lines, "Perlu masukan Anda")).toMatch(/^Senin tidak memungkinkan\./);
+  expect(lines.join("\n")).not.toContain("Saran (EN)");
+});
+
+type CatchUpRange = Extract<CatchUpView, { status: "ready" }>["range"];
+
+function coverageState(range: Partial<CatchUpRange>, snapshot = makeSnapshot([])): TerminalState {
+  const anchor = { id: "first", revision: 1, sequence: 0, atMs: 61_000 };
+  return makeState(snapshot, {
+    catchUp: {
+      anchor,
+      selected: 0,
+      citation: undefined,
+      view: {
+        status: "ready",
+        evidence: [{ id: "decision", revision: 2 }],
+        range: {
+          anchor,
+          cutoff: { id: "decision", revision: 2, sequence: 3, atMs: 125_000 },
+          coveredFrom: 62_000,
+          targetLanguage: "en",
+          anchorAvailable: true,
+          partial: false,
+          uncertain: false,
+          ...range,
+        },
+        claims: [
+          {
+            section: "changes",
+            text: "Friday was cancelled.",
+            citations: [{ id: "decision", revision: 2 }],
+          },
+        ],
+      },
+    },
+  });
+}
+
+function coverageLine(state: TerminalState, viewport: View): string | undefined {
+  return render(state, viewport)
+    .lines.find((line) => line.includes("covers"))
+    ?.trim();
+}
+
+test("states Catch Up coverage in words and keeps qualifiers ahead of the times", () => {
+  const wide = { columns: 100, rows: 24, lines: [] };
+  expect(coverageLine(coverageState({}), wide)).toBe("covers +1:02–+2:05 since mark +1:01");
+  expect(coverageLine(coverageState({}), constrained)).toBe("covers +1:02–+2:05");
+  const newer = makeSnapshot([], { highestEvictedFinalSequence: 4, gaps: 1 });
+  expect(coverageLine(coverageState({ partial: true }, newer), wide)).toBe(
+    "partial · gaps? · newer speech · covers +1:02–+2:05 since mark +1:01",
+  );
+  expect(coverageLine(coverageState({ anchorAvailable: false }, newer), constrained)).toBe(
+    "mark lost · gaps? · newer · covers +1:02–+2:05",
+  );
+  expect(render(coverageState({}), wide).lines.join("\n")).not.toContain("range ·");
 });

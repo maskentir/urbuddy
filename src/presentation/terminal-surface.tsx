@@ -871,10 +871,15 @@ function CatchUpViewBody({
   return (
     <>
       <Text color={CYAN} wrap="truncate-end">
-        {!range.anchorAvailable ? "mark lost" : range.partial ? "partial" : "range"}
-        {range.uncertain || snapshot.gaps > 0 ? " · gaps?" : ""}
-        {newer ? " · newer" : ""} · {elapsed(range.anchor.atMs)} / {elapsed(range.coveredFrom)}–
-        {elapsed(range.cutoff.atMs)}
+        {[
+          ...(!range.anchorAvailable ? ["mark lost"] : range.partial ? ["partial"] : []),
+          ...(range.uncertain || snapshot.gaps > 0 ? ["gaps?"] : []),
+          ...(newer ? [width < 60 ? "newer" : "newer speech"] : []),
+          `covers ${elapsed(range.coveredFrom)}–${elapsed(range.cutoff.atMs)}` +
+            (width < 60 || !range.anchorAvailable
+              ? ""
+              : ` since mark ${elapsed(range.anchor.atMs)}`),
+        ].join(" · ")}
       </Text>
       {view.status === "pending" ? (
         <Text dimColor>Recovering context…</Text>
@@ -899,10 +904,9 @@ function explanationText(view: Extract<UnderstandView, { status: "ready" }>): st
     view.range.targetLanguage.split("-")[0] === "id"
       ? { stated: "Dinyatakan", inferred: "Inferensi", unknown: "Belum diketahui" }
       : { stated: "Stated", inferred: "Inferred", unknown: "Unknown" };
-  return [
-    captionText(view.quote),
-    ...view.claims.map((claim) => `${labels[claim.kind]} · ${captionText(claim.text)}`),
-  ].join("\n");
+  return view.claims
+    .map((claim) => `${labels[claim.kind]} · ${captionText(claim.text)}`)
+    .join("\n");
 }
 
 function UnderstandBody({
@@ -940,7 +944,7 @@ function UnderstandBody({
         as of {elapsed(range.cutoffAtMs)}
         {range.omitted ? (width < 60 ? " · omitted" : " · context omitted") : ""}
         {range.uncertain ? " · uncertain" : ""}
-        {newer ? " · newer" : ""}
+        {newer ? " · newer" : ""} · “{captionText(view.quote)}”
       </Text>
       <ScrollViewport
         columns={width}
@@ -957,19 +961,16 @@ function UnderstandBody({
 
 function responseText(view: RespondView, snapshot: CaptionSnapshot): string {
   const source = catchUpSource(snapshot, view.selected);
-  return [
-    source === undefined ? "Sumber tidak tersedia" : `Pertanyaan · ${captionText(source.text)}`,
-    ...(view.status === "ready"
-      ? [
-          ...(view.outcome === "needs-user-input"
-            ? []
-            : [`Saran (EN) · ${captionText(view.reply)}`]),
-          view.outcome === "needs-user-input"
-            ? captionText(view.explanation)
-            : `Makna · ${captionText(view.explanation)}`,
-        ]
-      : []),
-  ].join("\n");
+  const question =
+    source === undefined ? "Sumber tidak tersedia" : `Pertanyaan · ${captionText(source.text)}`;
+  if (view.status !== "ready") return question;
+  return view.outcome === "needs-user-input"
+    ? [captionText(view.explanation), question].join("\n")
+    : [
+        `Saran (EN) · ${captionText(view.reply)}`,
+        `Makna · ${captionText(view.explanation)}`,
+        question,
+      ].join("\n");
 }
 
 function RespondBody({

@@ -279,3 +279,22 @@ test.each(["support count", "byte budget"])(
     expect(await request()).toMatchObject({ status: "unavailable", selected });
   },
 );
+
+test("reports the designed context bound as complete and later speech beyond it as uncertain", () => {
+  const { history, final } = meeting();
+  for (let seq = 2; seq <= 12; seq++) final(seq, `Status update ${seq}.`);
+  final(13, "Can the pilot start on Tuesday?");
+  const rows = history.snapshot().rows;
+  const last = rows.at(-1);
+  const latest = last && catchUpPosition(last);
+  const earlier = rows[6] && catchUpPosition(rows[6]);
+  if (!latest || !earlier) throw new Error("fixture has no questions");
+  expect(captureRespond("meeting", 1, latest, history.snapshot())).toMatchObject({
+    omitted: false,
+    uncertain: false,
+  });
+  expect(captureRespond("meeting", 1, earlier, history.snapshot())).toMatchObject({
+    omitted: false,
+    uncertain: true,
+  });
+});
