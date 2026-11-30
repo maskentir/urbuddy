@@ -352,6 +352,18 @@ Press O to start the other language track at its first line. Resize back
 to a wide terminal and check that History retains the selected caption.
 Press D for diagnostics, Esc for Live, and Q to restore the shell.
 
+`pnpm terminal:walkthrough --meeting` runs one integrated meeting with
+Catch Up, Understand, and Respond enabled together. Enter in the
+walkthrough terminal releases the next segment, so speech can arrive while
+an assistance view is open. The 2-second synthetic source keeps the live
+phase within the 15-second speech drain bound. Add `--human-pace` for a
+separately hash-pinned 12-minute synthetic source with one final every
+5 seconds. `pnpm terminal:meeting-check` drives the same walkthrough
+through a PTY and asserts each step (`--human-pace` takes about 13 minutes).
+Explanations, recaps, and replies come from offline fixtures, not a model.
+See
+[the integrated meeting record](docs/qualification/integrated-meeting-walkthrough-2026-11-30.md).
+
 Available profiles: `development`, `simulation`, `evaluation`,
 `personal`, `offline`. Forbidden grants return `CONFIG_INVALID` (exit
 code 3). Validation rejects bad configuration; runtime enforcement
