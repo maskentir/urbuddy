@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import stripAnsi from "strip-ansi";
 
+import { respondTurns } from "./respond-fixtures.mjs";
 import {
   catchUpAnchor,
   catchUpClaims,
@@ -74,6 +75,8 @@ async function runCase(name, fixture) {
   const changes = new EventEmitter();
   const walkthrough = name === "walkthrough";
   const understand = name === "understand-id";
+  const respond = name === "respond-id";
+  const assistanceTurns = respond ? respondTurns : understand ? understandTurns : undefined;
   const bilingualCatchUp = name === "catch-up-id";
   const catchUp = name === "catch-up" || bilingualCatchUp;
   const secondSource = "Call the warehouse before the second gate closes.";
@@ -84,14 +87,14 @@ async function runCase(name, fixture) {
   const translator = startTranslation(
     changes,
     name === "provider-failure",
-    understand
-      ? (source) => understandTurns.find((turn) => turn.source === source)?.translation
+    assistanceTurns
+      ? (source) => assistanceTurns.find((turn) => turn.source === source)?.translation
       : bilingualCatchUp
         ? (source) => catchUpTranslationsId.get(source)
         : walkthrough
           ? (source) => (source === secondSource ? secondTranslation : shortTranslation)
           : translatedText,
-    understand ? 100 : undefined,
+    assistanceTurns ? 100 : undefined,
   );
   await Promise.all([muse.listening, translator.listening]);
   const child = spawn(
@@ -100,8 +103,12 @@ async function runCase(name, fixture) {
       "-c",
       relay,
       process.execPath,
-      ...(catchUp || understand
-        ? [catchUpEntry, fixture.path, understand ? "understand" : bilingualCatchUp ? "id" : "en"]
+      ...(catchUp || assistanceTurns
+        ? [
+            catchUpEntry,
+            fixture.path,
+            respond ? "respond" : understand ? "understand" : bilingualCatchUp ? "id" : "en",
+          ]
         : [
             cli,
             "--allow-egress",
@@ -225,6 +232,85 @@ async function runCase(name, fixture) {
   try {
     await wait("source partial rendered", () => latestFrame().includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
+    if (respond) {
+      const [opening, firstQuestion, correction, revisedQuestion, ambiguity, personal] =
+        respondTurns;
+      const current = () => latestFrame().replace(/\s+/g, " ");
+      muse.final(opening.source);
+      muse.turn(2, firstQuestion.source, undefined, 150);
+      await wait("first question in live", () =>
+        [firstQuestion.source, firstQuestion.translation].some((text) => current().includes(text)),
+      );
+      await commandAndWait("h", "History · 2/2");
+      command("r");
+      await wait("grounded answer and Indonesian explanation", () =>
+        [firstQuestion.source, firstQuestion.reply, firstQuestion.explanation].every((text) =>
+          current().includes(text),
+        ),
+      );
+      frame("grounded");
+      muse.turn(3, correction.source, undefined, 250);
+      await wait(
+        "new final withdraws reply and keeps question",
+        () =>
+          current().includes("Konteks berubah") &&
+          current().includes(firstQuestion.source) &&
+          !current().includes(firstQuestion.reply),
+      );
+      frame("stale");
+      await commandAndWait("\r", "Respond source 1/1 · original");
+      assert(current().includes(firstQuestion.source));
+      await commandAndWait("\x1b", "live · listening");
+      for (const [index, turn] of [revisedQuestion, ambiguity, personal].entries())
+        muse.turn(index + 4, turn.source, undefined, 350 + 100 * index);
+      await wait("WAV source settled", () =>
+        muse.events.some((event) => event.type === "input-ended"),
+      );
+      muse.complete();
+      await wait(
+        "completed bilingual review",
+        () =>
+          latestFrame().includes("completed review") &&
+          translator.disconnected === respondTurns.length,
+      );
+      for (const [distance, turn] of [personal, ambiguity, revisedQuestion].entries()) {
+        await commandAndWait("h", "History · 6/6 · translation");
+        for (let index = 0; index < distance; index += 1)
+          await commandAndWait("\x1b[A", `History · ${5 - index}/6 · translation`);
+        command("r");
+        await wait(
+          "Indonesian response outcome " + turn.outcome,
+          () =>
+            current().includes(turn.explanation) &&
+            (turn.reply === undefined || current().includes(turn.reply)),
+        );
+        assert(current().includes(turn.source));
+        if (turn.outcome === "needs-user-input") {
+          assert(current().includes("Perlu masukan Anda"));
+          assert(!current().includes("Saran (EN) ·"));
+        }
+        frame(turn.outcome);
+        await commandAndWait("\r", "Respond source 1/");
+        assert(current().includes(turn.source));
+        if (turn === revisedQuestion) {
+          await commandAndWait("\x1b[B", "Respond source 2/2");
+          assert(current().includes(correction.source));
+          await commandAndWait("r", "Respond · completed review");
+          await resize(8, 48, "q exit");
+          const body = `Pertanyaan · ${turn.source} Saran (EN) · ${turn.reply} Makna · ${turn.explanation}`;
+          await inspect("narrow-condition", body);
+          assert(current().includes("Esc live") && current().includes("q exit"));
+          await resize(24, 100, "Respond · completed review");
+        }
+        await commandAndWait("\x1b", "live · completed review");
+      }
+      command("q");
+      assert.deepEqual(await close, [0, null]);
+      assert(!screen.alternate && screen.cursorVisible);
+      assert.equal(screen.alternateScrolls, 0);
+      assert.equal(muse.server.clients.size, 0);
+      return { name, checked, status: child.exitCode, sourceEvents: muse.events };
+    }
     if (understand) {
       const [opening, vet, ...remaining] = understandTurns;
       muse.final(opening.source);
@@ -691,6 +777,7 @@ const cases = [
   "catch-up",
   "catch-up-id",
   "understand-id",
+  "respond-id",
 ];
 for (const name of cases) {
   results.push(await runCase(name, fixture));

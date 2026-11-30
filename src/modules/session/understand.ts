@@ -3,7 +3,6 @@ import { z } from "zod";
 import type { AssistanceSlot } from "./assistance.js";
 import type { CaptionSnapshot } from "./captions.js";
 import {
-  catchUpPosition,
   catchUpSource,
   citationSchema,
   matches,
@@ -12,6 +11,7 @@ import {
   type CatchUpCitation,
   type CatchUpPosition,
 } from "./catch-up.js";
+import { captureNearbyEvidence, evictionUncertain } from "./nearby-evidence.js";
 
 const claimSchema = z.strictObject({
   kind: z.enum(["stated", "inferred", "unknown"]),
@@ -60,36 +60,6 @@ export type UnderstandView =
       readonly evidence: readonly CatchUpCitation[];
     };
 
-const CONTEXT_FINALS = 4;
-
-function retainedFinals(snapshot: CaptionSnapshot): EvidenceRow[] {
-  return snapshot.rows
-    .flatMap((row) => {
-      const position = catchUpPosition(row);
-      return position ? [{ ...position, text: row.text }] : [];
-    })
-    .sort((left, right) => left.sequence - right.sequence);
-}
-
-function evictionReachesWindow(
-  evicted: number,
-  finals: readonly EvidenceRow[],
-  index: number,
-): boolean {
-  if (evicted < 0) return false;
-  if (index < 0) return true;
-  const earliest = finals[Math.max(0, index - CONTEXT_FINALS)];
-  if (earliest === undefined) return true;
-  if (evicted >= earliest.sequence) return true;
-  return index < CONTEXT_FINALS;
-}
-
-function evictionUncertain(snapshot: CaptionSnapshot, selected: CatchUpPosition): boolean {
-  const finals = retainedFinals(snapshot);
-  const index = finals.findIndex((row) => samePosition(row, selected));
-  return evictionReachesWindow(snapshot.highestEvictedFinalSequence ?? -1, finals, index);
-}
-
 export function captureUnderstand(
   sessionId: string,
   generation: number,
@@ -97,38 +67,10 @@ export function captureUnderstand(
   selected: CatchUpPosition,
   snapshot: CaptionSnapshot,
 ): UnderstandRequest | undefined {
-  const finals = retainedFinals(snapshot);
-  const index = finals.findIndex((row) => samePosition(row, selected));
-  const source = finals[index];
-  const latest = finals.at(-1);
-  const cutoff = latest?.sequence;
-  const cutoffAtMs = latest?.atMs;
-  if (source === undefined || cutoff === undefined || cutoffAtMs === undefined) return undefined;
-  const limit = 8 * 1024;
-  let bytes = 2 + Buffer.byteLength(JSON.stringify(source));
-  if (bytes > limit) return undefined;
-  const before = finals.slice(Math.max(0, index - CONTEXT_FINALS), index);
-  const next = finals[index + 1];
-  const candidates = [...(next ? [next] : []), ...before.toReversed()];
-  const evidence = [source];
-  for (const row of candidates) {
-    bytes += 1 + Buffer.byteLength(JSON.stringify(row));
-    if (bytes > limit) break;
-    evidence.push(row);
-  }
-  return {
-    sessionId,
-    generation,
-    targetLanguage,
-    selected,
-    cutoff,
-    cutoffAtMs,
-    omitted: finals.length > evidence.length || snapshot.dropped > 0,
-    uncertain:
-      snapshot.gaps > 0 ||
-      evictionReachesWindow(snapshot.highestEvictedFinalSequence ?? -1, finals, index),
-    evidence: evidence.sort((left, right) => left.sequence - right.sequence),
-  };
+  const context = captureNearbyEvidence(selected, snapshot);
+  return context === undefined
+    ? undefined
+    : { sessionId, generation, targetLanguage, selected, ...context };
 }
 
 export function readUnderstand(

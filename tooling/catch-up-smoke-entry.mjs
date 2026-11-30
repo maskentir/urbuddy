@@ -16,6 +16,7 @@ import { systemClock } from "../dist/kernel/clock.js";
 import { openTerminal } from "../dist/presentation/terminal.js";
 import { createTranscribePort } from "../dist/presentation/transcribe.js";
 
+import { respondFixture } from "./respond-fixtures.mjs";
 import { catchUpClaims, catchUpEvidence } from "./terminal-loopback.mjs";
 import { explainFixture } from "./understand-fixtures.mjs";
 
@@ -24,7 +25,8 @@ assert(isLoopbackEndpoint(endpoint));
 const file = process.argv[2];
 assert(file);
 const understand = process.argv[3] === "understand";
-const bilingual = process.argv[3] === "id" || understand;
+const respond = process.argv[3] === "respond";
+const bilingual = process.argv[3] === "id" || understand || respond;
 const translationEndpoint = process.env[TRANSLATE_ENDPOINT_ENV];
 if (bilingual) assert(isLoopbackTranslationEndpoint(translationEndpoint));
 const cancelled = new AbortController();
@@ -53,6 +55,14 @@ const port = createTranscribePort({
             await delay(120, undefined, { signal });
             return explainFixture(request);
           },
+        },
+      }
+    : {}),
+  ...(respond
+    ? {
+        offlineRespond: async (request, signal) => {
+          await delay(120, undefined, { signal });
+          return respondFixture(request);
         },
       }
     : {}),

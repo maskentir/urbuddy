@@ -28,6 +28,11 @@ import {
   type CatchUpSession,
 } from "@modules/session/catch-up";
 import { acceptedTranscript } from "@modules/session/events";
+import {
+  createRespondSession,
+  type RespondOperation,
+  type RespondSession,
+} from "@modules/session/respond";
 import { SessionAdmission } from "@modules/session/runtime";
 import {
   createUnderstandSession,
@@ -72,8 +77,10 @@ export interface TranscribeDeps {
     cancel: () => void,
     catchUp?: CatchUpSession,
     understand?: UnderstandSession,
+    respond?: RespondSession,
   ) => TerminalHandle;
   readonly offlineCatchUp?: CatchUpOperation;
+  readonly offlineRespond?: RespondOperation;
   readonly offlineUnderstand?: {
     readonly explain: UnderstandOperation;
     readonly sourceLanguage?: string;
@@ -187,7 +194,9 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
       captions !== undefined &&
       input.file !== undefined &&
       deps.loopbackEndpoint &&
-      (deps.offlineCatchUp !== undefined || deps.offlineUnderstand !== undefined)
+      (deps.offlineCatchUp !== undefined ||
+        deps.offlineUnderstand !== undefined ||
+        deps.offlineRespond !== undefined)
         ? createAssistanceSlot(signal)
         : undefined;
     const catchUp =
@@ -210,6 +219,15 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
               : deps.offlineUnderstand.sourceLanguage,
             () => captions.snapshot(),
             deps.offlineUnderstand.explain,
+            assistance,
+          )
+        : undefined;
+    const respond =
+      assistance && captions && deps.offlineRespond
+        ? createRespondSession(
+            sessionId,
+            () => captions.snapshot(),
+            deps.offlineRespond,
             assistance,
           )
         : undefined;
@@ -344,6 +362,7 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
           () => stop.abort(),
           catchUp,
           understand,
+          respond,
         );
       }
       let source: CaptureSource;
