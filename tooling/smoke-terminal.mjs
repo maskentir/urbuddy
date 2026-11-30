@@ -24,7 +24,7 @@ import {
   startMuse,
   startTranslation,
 } from "./terminal-loopback.mjs";
-import { TerminalViewport } from "./terminal-viewport.mjs";
+import { ptyRelay as relay, TerminalViewport } from "./terminal-viewport.mjs";
 import { understandTurns } from "./understand-fixtures.mjs";
 
 const cli = fileURLToPath(new URL("../dist/bootstrap/main.js", import.meta.url));
@@ -32,44 +32,6 @@ const catchUpEntry = fileURLToPath(new URL("./catch-up-smoke-entry.mjs", import.
 const evidenceRoot =
   process.env.URBUDDY_TERMINAL_EVIDENCE ?? mkdtempSync(join(tmpdir(), "urbuddy-terminal-"));
 mkdirSync(evidenceRoot, { recursive: true });
-
-const relay = String.raw`
-import errno, fcntl, json, os, pty, select, struct, sys, termios
-def resize(fd, rows, columns):
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
-pid, master = pty.fork()
-if pid == 0:
-    resize(1, int(os.environ["URBUDDY_PTY_ROWS"]), int(os.environ["URBUDDY_PTY_COLUMNS"]))
-    if os.environ["URBUDDY_PTY_PREFILL"] == "1":
-        for index in range(90):
-            print(f"prior shell output {index}", flush=True)
-    os.execv(sys.argv[1], sys.argv[1:])
-while True:
-    ready, _, _ = select.select([master, sys.stdin], [], [])
-    if master in ready:
-        try:
-            data = os.read(master, 65536)
-        except OSError as error:
-            if error.errno != errno.EIO:
-                raise
-            break
-        if not data:
-            break
-        sys.stdout.buffer.write(data)
-        sys.stdout.buffer.flush()
-    if sys.stdin in ready:
-        line = sys.stdin.readline()
-        if not line:
-            os.close(master)
-            break
-        command = json.loads(line)
-        if isinstance(command, str):
-            os.write(master, command.encode())
-        else:
-            resize(master, *command)
-_, status = os.waitpid(pid, 0)
-sys.exit(os.waitstatus_to_exitcode(status))
-`;
 
 async function runCase(name, fixture) {
   const changes = new EventEmitter();

@@ -4,6 +4,12 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  assertHumanPacedFixture,
+  humanPacedMeeting,
+  meetingSegments,
+  meetingTranslation,
+} from "./meeting-fixtures.mjs";
 import { respondTurns } from "./respond-fixtures.mjs";
 import {
   catchUpAnchor,
@@ -17,6 +23,8 @@ import {
 } from "./terminal-loopback.mjs";
 import { understandTurns } from "./understand-fixtures.mjs";
 
+const meeting = process.argv.includes("--meeting");
+const humanPace = meeting && process.argv.includes("--human-pace");
 const understand = process.argv.includes("--understand");
 const respond = process.argv.includes("--respond");
 const assistanceTurns = respond ? respondTurns : understand ? understandTurns : undefined;
@@ -35,24 +43,32 @@ const translations = new Map([
   [secondSource, secondTranslation],
 ]);
 
-const fixture = makeWavFixture(root, 2, "walkthrough.wav");
-assert.equal(
-  fixture.pcmSha256,
-  "f2a7976c8cf240b27df7b8201ae31040a67b319479d25073c83c8d786f1e3a28",
-  "the bilingual loopback only accepts the hash-pinned synthetic fixture",
-);
+const fixture = humanPace
+  ? makeWavFixture(root, humanPacedMeeting.seconds, "meeting.wav")
+  : makeWavFixture(root, 2, "walkthrough.wav");
+if (humanPace) assertHumanPacedFixture(fixture.path);
+else
+  assert.equal(
+    fixture.pcmSha256,
+    "f2a7976c8cf240b27df7b8201ae31040a67b319479d25073c83c8d786f1e3a28",
+    "the bilingual loopback only accepts the hash-pinned synthetic fixture",
+  );
 const changes = new EventEmitter();
 const muse = startMuse(
   changes,
-  assistanceTurns?.[0].source ?? (catchUp ? catchUpAnchor : mergedSource),
+  meeting
+    ? meetingSegments.live[0].source
+    : (assistanceTurns?.[0].source ?? (catchUp ? catchUpAnchor : mergedSource)),
 );
 const translator = startTranslation(
   changes,
   false,
   (source) =>
-    (assistanceTurns
-      ? assistanceTurns.find((turn) => turn.source === source)?.translation
-      : (catchUp ? catchUpTranslationsId : translations).get(source)) ?? "",
+    meeting
+      ? meetingTranslation(source)
+      : ((assistanceTurns
+          ? assistanceTurns.find((turn) => turn.source === source)?.translation
+          : (catchUp ? catchUpTranslationsId : translations).get(source)) ?? ""),
   catchUp ? 1_200 : 600,
 );
 await Promise.all([muse.listening, translator.listening]);
@@ -64,8 +80,20 @@ const command = [
   `URBUDDY_TRANSLATE_ENDPOINT=${translateEndpoint}`,
   ...[
     process.execPath,
-    ...(catchUp || assistanceTurns
-      ? [catchUpEntry, fixture.path, respond ? "respond" : understand ? "understand" : "id"]
+    ...(meeting || catchUp || assistanceTurns
+      ? [
+          catchUpEntry,
+          fixture.path,
+          humanPace
+            ? "meeting-human-paced"
+            : meeting
+              ? "meeting"
+              : respond
+                ? "respond"
+                : understand
+                  ? "understand"
+                  : "id",
+        ]
       : [
           cli,
           "--allow-egress",
@@ -83,7 +111,26 @@ console.log("Run this in a second terminal:");
 console.log("");
 console.log(`  ${command}`);
 console.log("");
-if (respond) {
+if (meeting) {
+  console.log("One offline meeting in five segments. Press Enter here to release the next one.");
+  console.log("1 Live: read the opening caption, then H, M to mark it as last understood, Esc.");
+  console.log("2 Missed context: four finals arrive. Press C for Catch Up and Enter on a claim");
+  console.log("  for its English source. Release segment 3 while the recap is open.");
+  console.log("3 Understand: H, select vet, sign off, hold off, it, unless or by noon, then U.");
+  console.log("  Enter opens the source, Down the supporting context.");
+  console.log("4 Respond: H on the question about Monday, then R while it is the latest caption.");
+  console.log("5 Release the correction while the reply is open; it withdraws the reply. R again");
+  console.log(
+    "  refuses. The later questions are grounded, ambiguous, or about your availability.",
+  );
+  if (humanPace) {
+    console.log("Human pace: one final every 5 s and a 12-minute synthetic source. Take your");
+    console.log("time between segments. Q stops the session; after 12 minutes Q exits review.");
+  } else {
+    console.log("The synthetic source ends after 2 s and speech must drain within 15 s, so the");
+    console.log("rest is released automatically after 12 s. Q exits completed review.");
+  }
+} else if (respond) {
   console.log(
     "Tunggu completed review. Tekan H lalu R untuk pertanyaan terakhir. Ketersediaan Anda perlu dikonfirmasi dan tidak ada saran untuk diucapkan.",
   );
@@ -149,10 +196,56 @@ console.log("Press Ctrl-C here to stop the loopback servers.");
 
 let scheduled = false;
 let streamed = false;
+const segments = Object.values(meetingSegments).slice(1);
+const pending = [];
+let turnId = 1;
+let queued = 0;
+let paced;
+let ended = false;
+const finishMeeting = () => {
+  if (streamed || !ended || queued < segments.length || pending.length > 0 || paced) return;
+  streamed = true;
+  console.log("  [walkthrough] meeting ended, closing the speech stream");
+  muse.complete();
+};
+const deliver = () => {
+  const turn = pending.shift();
+  const startedAt = muse.events.find((event) => event.type === "first-audio")?.ms ?? 0;
+  muse.turn(++turnId, turn.source, undefined, Math.round(performance.now() - startedAt));
+};
+const deliverPaced = () => {
+  paced = undefined;
+  deliver();
+  if (pending.length > 0) paced = setTimeout(deliverPaced, humanPacedMeeting.turnIntervalMs);
+  finishMeeting();
+};
+const deliverAll = () => {
+  clearTimeout(paced);
+  paced = undefined;
+  while (pending.length > 0) deliver();
+  finishMeeting();
+};
+const releaseSegment = () => {
+  if (!scheduled || queued === segments.length) return;
+  if (pending.length > 0) {
+    console.log("  [walkthrough] the current segment is still being spoken");
+    return;
+  }
+  pending.push(...segments[queued]);
+  queued += 1;
+  console.log(`  [walkthrough] segment ${queued + 1} of ${segments.length + 1} released`);
+  if (humanPace) deliverPaced();
+  else deliverAll();
+};
+if (meeting) process.stdin.setEncoding("utf8").on("data", releaseSegment);
 changes.on("change", () => {
   const firstAudio = muse.events.find((event) => event.type === "first-audio");
   if (firstAudio !== undefined && !scheduled) {
     scheduled = true;
+    if (meeting) {
+      setTimeout(() => muse.final(), 400);
+      return;
+    }
     if (assistanceTurns) {
       setTimeout(() => muse.final(), 400);
       setTimeout(() => {
@@ -183,6 +276,19 @@ changes.on("change", () => {
       console.log("  [walkthrough] second utterance complete");
       muse.turn(2, secondSource, secondPartial, 1400);
     }, 1300);
+  }
+  if (meeting) {
+    if (!ended && muse.events.some((event) => event.type === "input-ended")) {
+      ended = true;
+      setTimeout(() => {
+        if (queued === segments.length && pending.length === 0) return;
+        console.log("  [walkthrough] the speech drain bound is near; releasing the rest");
+        while (queued < segments.length) pending.push(...segments[queued++]);
+        deliverAll();
+      }, 12_000).unref();
+    }
+    finishMeeting();
+    return;
   }
   if (!streamed && muse.events.some((event) => event.type === "input-ended")) {
     streamed = true;

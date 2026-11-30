@@ -16,6 +16,7 @@ import { systemClock } from "../dist/kernel/clock.js";
 import { openTerminal } from "../dist/presentation/terminal.js";
 import { createTranscribePort } from "../dist/presentation/transcribe.js";
 
+import { assertHumanPacedFixture } from "./meeting-fixtures.mjs";
 import { respondFixture } from "./respond-fixtures.mjs";
 import { catchUpClaims, catchUpEvidence } from "./terminal-loopback.mjs";
 import { explainFixture } from "./understand-fixtures.mjs";
@@ -24,8 +25,10 @@ const endpoint = process.env[MUSE_TRANSCRIBE_ENDPOINT_ENV];
 assert(isLoopbackEndpoint(endpoint));
 const file = process.argv[2];
 assert(file);
-const understand = process.argv[3] === "understand";
-const respond = process.argv[3] === "respond";
+const humanPaced = process.argv[3] === "meeting-human-paced";
+const meeting = process.argv[3] === "meeting" || humanPaced;
+const understand = process.argv[3] === "understand" || meeting;
+const respond = process.argv[3] === "respond" || meeting;
 const bilingual = process.argv[3] === "id" || understand || respond;
 const translationEndpoint = process.env[TRANSLATE_ENDPOINT_ENV];
 if (bilingual) assert(isLoopbackTranslationEndpoint(translationEndpoint));
@@ -46,7 +49,11 @@ const port = createTranscribePort({
     : {}),
   createProvider: (model) =>
     createMuseProviderFromEnv({ [MUSE_TRANSCRIBE_ENDPOINT_ENV]: endpoint }, model),
-  openWav: (path) => openWavSource(path, { pacing: "realtime", smokeFixtureOnly: true }),
+  openWav: (path) => {
+    if (!humanPaced) return openWavSource(path, { pacing: "realtime", smokeFixtureOnly: true });
+    assertHumanPacedFixture(path);
+    return openWavSource(path, { pacing: "realtime" });
+  },
   openTerminal,
   ...(understand
     ? {

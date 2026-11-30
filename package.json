@@ -26,6 +26,7 @@
     "ink-smoke": "tsx src/bootstrap/main.ts --ink-smoke",
     "smoke:transcribe": "node tooling/smoke-transcribe.mjs",
     "terminal:walkthrough": "node tooling/terminal-walkthrough.mjs",
+    "terminal:meeting-check": "node tooling/meeting-walkthrough-check.mjs",
     "brand": "node tooling/generate-brand.mjs",
     "lab:audio-slice": "tsx --tsconfig lab/audio-slice/tsconfig.json lab/audio-slice/run.tsx",
     "lab:audio-slice:test": "vitest run --config lab/audio-slice/vitest.config.ts",
