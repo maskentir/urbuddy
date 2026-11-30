@@ -15,7 +15,7 @@ export const respondTurns = [
     source:
       "Correction: the pilot cannot start Monday. Tuesday is possible only if staging passes by noon.",
     translation:
-      "Koreksi: pilot tidak bisa dimulai hari Senin. Selasa memungkinkan hanya jika uji staging lulus sebelum pukul 12.00.",
+      "Koreksi: pilot tidak bisa dimulai hari Senin. Selasa memungkinkan hanya jika uji staging lulus paling lambat pukul 12.00.",
   },
   {
     source: "Could the pilot still start on Monday?",
@@ -23,7 +23,7 @@ export const respondTurns = [
     outcome: "grounded",
     reply: "No. Tuesday is possible only if staging passes by noon.",
     explanation:
-      "Senin tidak memungkinkan. Selasa hanya memungkinkan jika uji staging lulus sebelum pukul 12.00.",
+      "Senin tidak memungkinkan. Selasa hanya memungkinkan jika uji staging lulus paling lambat pukul 12.00.",
     support:
       "Correction: the pilot cannot start Monday. Tuesday is possible only if staging passes by noon.",
   },

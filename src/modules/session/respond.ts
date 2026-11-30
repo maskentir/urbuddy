@@ -79,17 +79,18 @@ export function captureRespond(
   selected: CatchUpPosition,
   snapshot: CaptionSnapshot,
 ): RespondRequest | undefined {
-  const context = captureNearbyEvidence(selected, snapshot);
+  const context = captureNearbyEvidence(selected, snapshot, "through-cutoff");
   if (!context) return undefined;
+  const cutoff = latestFinal(snapshot);
   return {
     sessionId,
     generation,
     selected,
-    cutoff: latestFinal(snapshot),
+    cutoff,
     gaps: snapshot.gaps,
     evidence: context.evidence,
     omitted: context.omitted,
-    uncertain: context.uncertain,
+    uncertain: context.uncertain || context.evidence.at(-1)?.sequence !== cutoff,
   };
 }
 

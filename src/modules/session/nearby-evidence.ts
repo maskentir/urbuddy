@@ -4,6 +4,7 @@ import { catchUpPosition, samePosition, type CatchUpPosition } from "./catch-up.
 type EvidenceRow = CatchUpPosition & { readonly text: string };
 
 const CONTEXT_FINALS = 4;
+const MAX_SUPPORTING_FINALS = 5;
 
 function retainedFinals(snapshot: CaptionSnapshot): EvidenceRow[] {
   return snapshot.rows
@@ -33,7 +34,11 @@ export function evictionUncertain(snapshot: CaptionSnapshot, selected: CatchUpPo
   return evictionReachesWindow(snapshot.highestEvictedFinalSequence ?? -1, finals, index);
 }
 
-export function captureNearbyEvidence(selected: CatchUpPosition, snapshot: CaptionSnapshot) {
+export function captureNearbyEvidence(
+  selected: CatchUpPosition,
+  snapshot: CaptionSnapshot,
+  following: "next" | "through-cutoff" = "next",
+) {
   const finals = retainedFinals(snapshot);
   const index = finals.findIndex((row) => samePosition(row, selected));
   const source = finals[index];
@@ -45,8 +50,9 @@ export function captureNearbyEvidence(selected: CatchUpPosition, snapshot: Capti
   let bytes = 2 + Buffer.byteLength(JSON.stringify(source));
   if (bytes > limit) return undefined;
   const before = finals.slice(Math.max(0, index - CONTEXT_FINALS), index);
-  const next = finals[index + 1];
-  const candidates = [...(next ? [next] : []), ...before.toReversed()];
+  const followingLimit = following === "next" ? 1 : MAX_SUPPORTING_FINALS;
+  const after = finals.slice(index + 1, index + 1 + followingLimit);
+  const candidates = [...after, ...before.toReversed()].slice(0, MAX_SUPPORTING_FINALS);
   const evidence = [source];
   for (const row of candidates) {
     bytes += 1 + Buffer.byteLength(JSON.stringify(row));

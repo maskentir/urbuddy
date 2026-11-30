@@ -197,3 +197,85 @@ test("a new gap withdraws a reply even when its original evidence remains retain
   expect(retainRespond(visible, disconnected)).toMatchObject({ status: "stale", selected });
   expect(readRespond(request, value, disconnected)).toMatchObject({ status: "stale", selected });
 });
+
+test("includes a later correction beyond the first following final in the request", async () => {
+  const { history, final, selected } = meeting();
+  final(2, "The deploy dashboard is open.");
+  const correction = "Correction: staging passed and the pilot is approved.";
+  final(3, correction);
+  const respond = createRespondSession(
+    "meeting",
+    () => history.snapshot(),
+    async ({ sessionId, generation, cutoff, evidence }) => {
+      const latestDecision = evidence.find((row) => row.text === correction);
+      return {
+        sessionId,
+        generation,
+        selected,
+        cutoff,
+        outcome: "grounded",
+        reply: latestDecision ? "The pilot is approved." : "The pilot should wait.",
+        explanation: latestDecision ? "Pilot sudah disetujui." : "Pilot sebaiknya ditunda.",
+        citations: [
+          { id: selected.id, revision: selected.revision },
+          latestDecision
+            ? { id: latestDecision.id, revision: latestDecision.revision }
+            : { id: "0", revision: 1 },
+        ],
+      };
+    },
+    createAssistanceSlot(new AbortController().signal),
+  );
+  const result = Promise.withResolvers<unknown>();
+  expect(respond.request(selected, result.resolve).status).toBe("pending");
+  expect(await result.promise).toMatchObject({
+    status: "ready",
+    selected,
+    reply: "The pilot is approved.",
+    citations: expect.arrayContaining([{ id: "3", revision: 1 }]),
+  });
+});
+
+test.each(["support count", "byte budget"])(
+  "cannot revive an outdated reply when later context exceeds the %s",
+  async (limit) => {
+    const { history, final, selected } = meeting();
+    const respond = createRespondSession(
+      "meeting",
+      () => history.snapshot(),
+      async ({ sessionId, generation, cutoff }) => {
+        return {
+          sessionId,
+          generation,
+          selected,
+          cutoff,
+          outcome: "grounded",
+          reply: "The pilot should wait.",
+          explanation: "Pilot sebaiknya ditunda.",
+          citations: [{ id: selected.id, revision: selected.revision }],
+        };
+      },
+      createAssistanceSlot(new AbortController().signal),
+    );
+    const request = async () => {
+      const result = Promise.withResolvers<ReturnType<typeof respond.request>>();
+      expect(respond.request(selected, result.resolve).status).toBe("pending");
+      return await result.promise;
+    };
+    const initial = await request();
+    expect(initial).toMatchObject({ status: "ready", reply: "The pilot should wait." });
+    if (limit === "support count") {
+      for (let seq = 2; seq <= 6; seq++) final(seq, "Deployment dashboard update.");
+    } else {
+      final(2, "é".repeat(4_096));
+    }
+    final(7, "Correction: staging passed and the pilot is approved.");
+    const snapshot = history.snapshot();
+    const refresh = captureRespond("meeting", 2, selected, snapshot);
+    if (!refresh) throw new Error("fixture has no refresh");
+    expect(refresh.evidence.length).toBeLessThanOrEqual(6);
+    expect(Buffer.byteLength(JSON.stringify(refresh.evidence))).toBeLessThanOrEqual(8 * 1024);
+    expect(retainRespond(initial, snapshot)).toMatchObject({ status: "stale", selected });
+    expect(await request()).toMatchObject({ status: "unavailable", selected });
+  },
+);

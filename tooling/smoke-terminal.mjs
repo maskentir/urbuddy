@@ -258,6 +258,10 @@ async function runCase(name, fixture) {
           !current().includes(firstQuestion.reply),
       );
       frame("stale");
+      await commandAndWait("r", "Bukti tidak cukup");
+      assert(current().includes(firstQuestion.source));
+      assert(!current().includes(firstQuestion.reply));
+      frame("refresh-without-outdated-reply");
       await commandAndWait("\r", "Respond source 1/1 · original");
       assert(current().includes(firstQuestion.source));
       await commandAndWait("\x1b", "live · listening");
@@ -285,6 +289,7 @@ async function runCase(name, fixture) {
             (turn.reply === undefined || current().includes(turn.reply)),
         );
         assert(current().includes(turn.source));
+        if (turn === revisedQuestion) assert(current().includes("paling lambat pukul 12.00"));
         if (turn.outcome === "needs-user-input") {
           assert(current().includes("Perlu masukan Anda"));
           assert(!current().includes("Saran (EN) ·"));
@@ -301,6 +306,10 @@ async function runCase(name, fixture) {
           await inspect("narrow-condition", body);
           assert(current().includes("Esc live") && current().includes("q exit"));
           await resize(24, 100, "Respond · completed review");
+          await commandAndWait("h", "History · 4/6 · translation");
+          await commandAndWait("\x1b[A", "History · 3/6 · translation");
+          assert(current().includes("paling lambat pukul 12.00"));
+          frame("inclusive-caption-deadline");
         }
         await commandAndWait("\x1b", "live · completed review");
       }
