@@ -66,6 +66,18 @@ of any frame containing the label. The committed check adds assertions for
 the fixture refusals, the availability outcome, and the grounded reply's
 supporting correction.
 
+## Routine CI
+
+The machine-paced check runs in the macOS `native-verify` job after the
+compiled PTY smoke, under the `.nvmrc` Node 24 runtime. The step has a
+3-minute timeout, and its evidence uploads as `meeting-walkthrough-evidence`.
+The driver bounds walkthrough startup (15 s) and each check (5 s). It fails
+at once when the walkthrough or the PTY exits early, including when
+`python3` cannot be spawned. It stops both processes with a 5-second grace
+before SIGKILL, and writes `manifest.json`, `walkthrough.log`, `pty.ansi`,
+and `pty.stderr.txt` whether the check passes or fails. The human-paced
+check stays outside routine CI.
+
 ## Human-paced run
 
 `pnpm terminal:meeting-check --human-pace` at `1ee0a4d`: 126 of 126 checks
