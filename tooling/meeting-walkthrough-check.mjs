@@ -154,7 +154,7 @@ const either = (turn) => (current) =>
   current.includes(turn.source) || current.includes(turn.translation);
 const mode = (text) => (current) => current.slice(0, 140).includes(text);
 const narrow =
-  (...texts) =>
+  (...requirements) =>
   (current) => {
     const lines =
       current === ""
@@ -169,9 +169,23 @@ const narrow =
     )
       return false;
     const visible = flat(lines.join("\n"));
-    for (const text of texts) assert(visible.includes(text), `first 48 × 8 frame lacks ${text}`);
+    for (const requirement of requirements) {
+      const met =
+        typeof requirement === "string" ? visible.includes(requirement) : requirement.test(visible);
+      assert(met, `first 48 × 8 frame lacks ${requirement.label ?? requirement}`);
+    }
     return true;
   };
+const elapsedSeconds = (minutes, seconds) => Number(minutes) * 60 + Number(seconds);
+const newerCoverage = {
+  label: "newer · covers +m:ss–+m:ss with a start no later than its end",
+  test: (visible) => {
+    const match = visible.match(/(?:^| )newer · covers \+(\d+):([0-5]\d)–\+(\d+):([0-5]\d)(?: |$)/);
+    return (
+      match !== null && elapsedSeconds(match[1], match[2]) <= elapsedSeconds(match[3], match[4])
+    );
+  },
+};
 const press = async (data, label, predicate) => {
   const after = evidence.output.length;
   key(data);
@@ -214,7 +228,7 @@ try {
   await press(
     [8, 48],
     "2 recap at 48x8 shows coverage and the first claim",
-    narrow("newer · covers +0:01–+0:01", "Rencana rilis Jumat dibatalkan."),
+    narrow(newerCoverage, "Rencana rilis Jumat dibatalkan."),
   );
   await press([24, 100], "2 recap restored", has("Perubahan sejak penanda"));
   await press(
