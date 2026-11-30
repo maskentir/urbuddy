@@ -17,12 +17,14 @@ import { openTerminal } from "../dist/presentation/terminal.js";
 import { createTranscribePort } from "../dist/presentation/transcribe.js";
 
 import { catchUpClaims, catchUpEvidence } from "./terminal-loopback.mjs";
+import { explainFixture } from "./understand-fixtures.mjs";
 
 const endpoint = process.env[MUSE_TRANSCRIBE_ENDPOINT_ENV];
 assert(isLoopbackEndpoint(endpoint));
 const file = process.argv[2];
 assert(file);
-const bilingual = process.argv[3] === "id";
+const understand = process.argv[3] === "understand";
+const bilingual = process.argv[3] === "id" || understand;
 const translationEndpoint = process.env[TRANSLATE_ENDPOINT_ENV];
 if (bilingual) assert(isLoopbackTranslationEndpoint(translationEndpoint));
 const cancelled = new AbortController();
@@ -44,6 +46,16 @@ const port = createTranscribePort({
     createMuseProviderFromEnv({ [MUSE_TRANSCRIBE_ENDPOINT_ENV]: endpoint }, model),
   openWav: (path) => openWavSource(path, { pacing: "realtime", smokeFixtureOnly: true }),
   openTerminal,
+  ...(understand
+    ? {
+        offlineUnderstand: {
+          explain: async (request, signal) => {
+            await delay(120, undefined, { signal });
+            return explainFixture(request);
+          },
+        },
+      }
+    : {}),
   offlineCatchUp: async (
     { sessionId, generation, targetLanguage, anchor, cutoff, evidence },
     signal,

@@ -20,6 +20,7 @@ import {
   type TranscriptEvent,
   type TranscriptionSummary,
 } from "@modules/perception/speech";
+import { createAssistanceSlot } from "@modules/session/assistance";
 import { CaptionHistory } from "@modules/session/captions";
 import {
   createCatchUpSession,
@@ -28,6 +29,11 @@ import {
 } from "@modules/session/catch-up";
 import { acceptedTranscript } from "@modules/session/events";
 import { SessionAdmission } from "@modules/session/runtime";
+import {
+  createUnderstandSession,
+  type UnderstandOperation,
+  type UnderstandSession,
+} from "@modules/session/understand";
 import { stripFormatting } from "@platform/output";
 import { err, ok, type Result } from "neverthrow";
 
@@ -65,8 +71,13 @@ export interface TranscribeDeps {
     stop: () => void,
     cancel: () => void,
     catchUp?: CatchUpSession,
+    understand?: UnderstandSession,
   ) => TerminalHandle;
   readonly offlineCatchUp?: CatchUpOperation;
+  readonly offlineUnderstand?: {
+    readonly explain: UnderstandOperation;
+    readonly sourceLanguage?: string;
+  };
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly loopbackEndpoint: boolean;
   readonly translationLoopbackEndpoint: boolean;
@@ -172,19 +183,36 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
     const captions =
       input.interactive === true ? new CaptionHistory(translationConfig.enabled) : undefined;
     const sessionId = deps.sessionId ?? "transcribe";
+    const assistance =
+      captions !== undefined &&
+      input.file !== undefined &&
+      deps.loopbackEndpoint &&
+      (deps.offlineCatchUp !== undefined || deps.offlineUnderstand !== undefined)
+        ? createAssistanceSlot(signal)
+        : undefined;
     const catchUp =
-      captions === undefined ||
-      input.file === undefined ||
-      !deps.loopbackEndpoint ||
-      deps.offlineCatchUp === undefined
-        ? undefined
-        : createCatchUpSession(
+      assistance && captions && deps.offlineCatchUp
+        ? createCatchUpSession(
             sessionId,
             translationConfig.enabled ? translationConfig.targetLanguage : "en",
             () => captions.snapshot(),
             deps.offlineCatchUp,
             signal,
-          );
+            assistance,
+          )
+        : undefined;
+    const understand =
+      assistance && captions && deps.offlineUnderstand
+        ? createUnderstandSession(
+            sessionId,
+            translationConfig.enabled
+              ? translationConfig.targetLanguage
+              : deps.offlineUnderstand.sourceLanguage,
+            () => captions.snapshot(),
+            deps.offlineUnderstand.explain,
+            assistance,
+          )
+        : undefined;
     const notices: Disclosure[] = [];
     let terminal: TerminalHandle | undefined;
     const refresh = (): void => {
@@ -315,6 +343,7 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
           },
           () => stop.abort(),
           catchUp,
+          understand,
         );
       }
       let source: CaptureSource;
@@ -454,8 +483,8 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
       return await fail(toAppError(thrown, "transcription failed"));
     } finally {
       try {
-        if ((await catchUp?.close()) === false) {
-          throw appError("INTERNAL", "Catch Up cleanup incomplete");
+        if ((await assistance?.close()) === false) {
+          throw appError("INTERNAL", "Assistance cleanup incomplete");
         }
       } finally {
         await terminal?.close();

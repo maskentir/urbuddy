@@ -7,15 +7,22 @@ import {
   retainCatchUp,
   type CatchUpSession,
 } from "@modules/session/catch-up";
+import {
+  retainUnderstand,
+  understandCitations,
+  type UnderstandSession,
+} from "@modules/session/understand";
 import { render } from "ink";
 import type { JSX } from "react";
 
 import {
+  canMarkLastUnderstood,
   createCaptionRowMeasure,
   createTerminalFrame,
   type TerminalAction,
   type TerminalCatchUp,
   type TerminalState,
+  type TerminalUnderstand,
 } from "./terminal-surface.js";
 
 export type { Disclosure, TerminalState } from "./terminal-surface.js";
@@ -30,14 +37,17 @@ export function openTerminal(
   stop: () => void,
   cancel: () => void,
   catchUp?: CatchUpSession,
+  understand?: UnderstandSession,
 ): TerminalHandle {
-  let state =
-    catchUp === undefined
-      ? initial
-      : {
-          ...initial,
-          catchUp: { anchor: undefined, view: undefined, selected: 0, citation: undefined },
-        };
+  let state: TerminalState = {
+    ...initial,
+    ...(catchUp === undefined
+      ? {}
+      : { catchUp: { anchor: undefined, view: undefined, selected: 0, citation: undefined } }),
+    ...(understand === undefined
+      ? {}
+      : { understand: { view: undefined, source: undefined, citation: undefined } }),
+  };
   let closed = false;
   const measureCaption = createCaptionRowMeasure();
 
@@ -59,7 +69,7 @@ export function openTerminal(
     if (catchUp === undefined || current === undefined) return false;
     switch (action) {
       case "mark": {
-        if (!state.history || current.citation !== undefined) return true;
+        if (!canMarkLastUnderstood(state)) return true;
         const row = state.snapshot.rows.find((item) => item.id === state.selectedId);
         const anchor = row === undefined ? undefined : catchUpPosition(row);
         if (anchor !== undefined) state = { ...state, catchUp: { ...current, anchor } };
@@ -117,12 +127,89 @@ export function openTerminal(
     }
   };
 
+  const setUnderstand = (next: TerminalUnderstand): void => {
+    const citation =
+      next.view?.status === "ready" && next.citation !== undefined
+        ? understandCitations(next.view)[next.citation]
+        : undefined;
+    const row = citation === undefined ? undefined : catchUpSource(state.snapshot, citation);
+    state = {
+      ...state,
+      understand: row === undefined ? { ...next, citation: undefined } : next,
+      history: row !== undefined,
+      selectedId: row?.id,
+      expired: false,
+    };
+  };
+
+  const onUnderstand = (action: TerminalAction): boolean => {
+    const current = state.understand;
+    if (!understand || !current) return false;
+    if (action === "understand") {
+      if (current.citation !== undefined) {
+        setUnderstand({ ...current, citation: undefined });
+        return true;
+      }
+      const selected = state.snapshot.rows.find((row) => row.id === state.selectedId);
+      const source =
+        current.source ?? (selected === undefined ? undefined : catchUpPosition(selected));
+      if (!source) return true;
+      const recap = state.catchUp;
+      if (recap?.view !== undefined) {
+        catchUp?.cancel();
+        state = { ...state, catchUp: { ...recap, view: undefined, citation: undefined } };
+      }
+      const view = understand.request(source, (view) => {
+        if (closed) return;
+        setUnderstand({ source, view, citation: undefined });
+        repaint();
+      });
+      setUnderstand({ source, view, citation: undefined });
+      return true;
+    }
+    if (current.view === undefined) return false;
+    if (
+      action === "live" ||
+      action === "history" ||
+      (action === "catch-up" && catchUp !== undefined)
+    ) {
+      understand.cancel();
+      setUnderstand({ source: undefined, view: undefined, citation: undefined });
+      return false;
+    }
+    if (
+      action === "citation" &&
+      current.view.status === "ready" &&
+      current.citation === undefined
+    ) {
+      setUnderstand({ ...current, citation: 0 });
+      return true;
+    }
+    if (action === "up" || action === "down") {
+      if (current.view.status === "ready" && current.citation !== undefined) {
+        const maximum = understandCitations(current.view).length - 1;
+        setUnderstand({
+          ...current,
+          citation: Math.max(0, Math.min(maximum, current.citation + (action === "up" ? -1 : 1))),
+        });
+      }
+      return true;
+    }
+    return action === "original" && current.citation !== undefined;
+  };
+
   const onAction = (action: TerminalAction): void => {
-    if (onCatchUp(action)) {
+    if (onUnderstand(action) || onCatchUp(action)) {
       repaint();
       return;
     }
-    if (action === "mark" || action === "catch-up" || action === "citation") return;
+    if (
+      action === "mark" ||
+      action === "catch-up" ||
+      action === "citation" ||
+      action === "understand"
+    )
+      return;
     if (action === "stop") stop();
     if (action === "cancel") cancel();
     if (action === "live")
@@ -212,6 +299,11 @@ export function openTerminal(
             citation: index < 0 ? undefined : current.citation,
           });
         }
+      }
+      const explanation = state.understand;
+      if (explanation?.view !== undefined) {
+        const view = retainUnderstand(explanation.view, snapshot);
+        if (view !== explanation.view) setUnderstand({ ...explanation, view, citation: undefined });
       }
       repaint();
     },
