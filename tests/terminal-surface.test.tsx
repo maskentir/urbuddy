@@ -592,7 +592,7 @@ test("shows the explanation cutoff time and keeps the newer and uncertainty noti
           range: {
             selected,
             cutoff: 3,
-            cutoffAtMs: 42_000,
+            cutoffAtMs: 7_242_000,
             targetLanguage: "id",
             omitted: true,
             uncertain: true,
@@ -611,11 +611,12 @@ test("shows the explanation cutoff time and keeps the newer and uncertainty noti
     },
   );
   const narrow = render(state, { columns: 48, rows: 8, lines: [] }).lines.join("\n");
-  expect(narrow).toContain("+0:42");
+  expect(narrow).toContain("as of +120:42");
+  expect(narrow).toContain("omitted");
   expect(narrow).toContain("uncertain");
   expect(narrow).toContain("newer");
   const wide = render(state, { columns: 100, rows: 24, lines: [] }).lines.join("\n");
-  expect(wide).toContain("+0:42");
+  expect(wide).toContain("+120:42");
   expect(wide).toContain("context omitted");
   expect(wide).toContain("uncertain");
   expect(wide).toContain("newer");

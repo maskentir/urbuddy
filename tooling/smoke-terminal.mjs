@@ -234,11 +234,16 @@ async function runCase(name, fixture) {
         return current.includes(vet.source) || current.includes(vet.translation);
       });
       await commandAndWait("h", "History · 2/2 ·");
+      await commandAndWait("\x1b[A", "History · 1/2 ·");
+      await commandAndWait("m", "History · last understood");
+      await commandAndWait("\x1b[B", "History · 2/2 ·");
       command("u");
       await wait("Understand opens on the live selected final", () => {
         const current = latestFrame();
         return current.includes("Understand · listening") && current.includes("Periksa kelayakan");
       });
+      const cutoff = latestFrame().match(/as of \+\d+:\d{2}/)?.[0];
+      assert(cutoff, "Understand shows the frozen cutoff time");
       for (const [index, turn] of remaining.entries()) {
         muse.turn(index + 3, turn.source, undefined, 250 + 100 * index);
       }
@@ -247,13 +252,14 @@ async function runCase(name, fixture) {
         return (
           current.includes("Understand · listening") &&
           current.includes(" · newer") &&
+          current.includes(cutoff) &&
           current.includes("Periksa kelayakan")
         );
       });
       frame("live-newer");
       await commandAndWait("\r", "Understand source 1/2 · original");
       assert(latestFrame().includes(vet.source));
-      await commandAndWait("\x1b", "live · listening");
+      await commandAndWait("m\x1b", "live · listening");
       await wait("synthetic WAV settled", () =>
         muse.events.some((event) => event.type === "input-ended"),
       );
@@ -298,6 +304,7 @@ async function runCase(name, fixture) {
           await resize(8, 48, "Understand source 1/");
           assert(latestFrame().includes("Esc live") && latestFrame().includes("q exit"));
           await commandAndWait("u", "Understand · completed review");
+          assert.match(latestFrame(), /as of \+\d+:\d{2}/);
           await inspect("narrow-condition", "by noon Dinyatakan · " + turn.claims[0][1]);
           assert(latestFrame().includes("Esc live") && latestFrame().includes("q exit"));
           await resize(24, 100, "Understand · completed review");

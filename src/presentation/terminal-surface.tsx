@@ -872,10 +872,11 @@ function UnderstandBody({
   return (
     <>
       <Text color={CYAN} wrap="truncate-end">
-        {range.targetLanguage}
-        {range.omitted ? " · context omitted" : ""}
+        {width < 60 ? "" : `${range.targetLanguage} · `}
+        as of {elapsed(range.cutoffAtMs)}
+        {range.omitted ? (width < 60 ? " · omitted" : " · context omitted") : ""}
         {range.uncertain ? " · uncertain" : ""}
-        {newer ? " · newer" : ""} · {elapsed(range.cutoffAtMs)}
+        {newer ? " · newer" : ""}
       </Text>
       <ScrollViewport
         columns={width}
