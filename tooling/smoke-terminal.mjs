@@ -24,6 +24,7 @@ import {
   startTranslation,
 } from "./terminal-loopback.mjs";
 import { TerminalViewport } from "./terminal-viewport.mjs";
+import { understandTurns } from "./understand-fixtures.mjs";
 
 const cli = fileURLToPath(new URL("../dist/bootstrap/main.js", import.meta.url));
 const catchUpEntry = fileURLToPath(new URL("./catch-up-smoke-entry.mjs", import.meta.url));
@@ -72,6 +73,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
 async function runCase(name, fixture) {
   const changes = new EventEmitter();
   const walkthrough = name === "walkthrough";
+  const understand = name === "understand-id";
   const bilingualCatchUp = name === "catch-up-id";
   const catchUp = name === "catch-up" || bilingualCatchUp;
   const secondSource = "Call the warehouse before the second gate closes.";
@@ -82,11 +84,14 @@ async function runCase(name, fixture) {
   const translator = startTranslation(
     changes,
     name === "provider-failure",
-    bilingualCatchUp
-      ? (source) => catchUpTranslationsId.get(source)
-      : walkthrough
-        ? (source) => (source === secondSource ? secondTranslation : shortTranslation)
-        : translatedText,
+    understand
+      ? (source) => understandTurns.find((turn) => turn.source === source)?.translation
+      : bilingualCatchUp
+        ? (source) => catchUpTranslationsId.get(source)
+        : walkthrough
+          ? (source) => (source === secondSource ? secondTranslation : shortTranslation)
+          : translatedText,
+    understand ? 100 : undefined,
   );
   await Promise.all([muse.listening, translator.listening]);
   const child = spawn(
@@ -95,8 +100,8 @@ async function runCase(name, fixture) {
       "-c",
       relay,
       process.execPath,
-      ...(catchUp
-        ? [catchUpEntry, fixture.path, bilingualCatchUp ? "id" : "en"]
+      ...(catchUp || understand
+        ? [catchUpEntry, fixture.path, understand ? "understand" : bilingualCatchUp ? "id" : "en"]
         : [
             cli,
             "--allow-egress",
@@ -220,6 +225,98 @@ async function runCase(name, fixture) {
   try {
     await wait("source partial rendered", () => latestFrame().includes(`${partialText} …`));
     assert.equal(translator.requests.length, 0);
+    if (understand) {
+      const [opening, vet, ...remaining] = understandTurns;
+      muse.final(opening.source);
+      muse.turn(2, vet.source, undefined, 150);
+      await wait("live vet caption", () => {
+        const current = latestFrame();
+        return current.includes(vet.source) || current.includes(vet.translation);
+      });
+      await commandAndWait("h", "History · 2/2 ·");
+      await commandAndWait("\x1b[A", "History · 1/2 ·");
+      await commandAndWait("m", "History · last understood");
+      await commandAndWait("\x1b[B", "History · 2/2 ·");
+      command("u");
+      await wait("Understand opens on the live selected final", () => {
+        const current = latestFrame();
+        return current.includes("Understand · listening") && current.includes("Periksa kelayakan");
+      });
+      const cutoff = latestFrame().match(/as of \+\d+:\d{2}/)?.[0];
+      assert(cutoff, "Understand shows the frozen cutoff time");
+      for (const [index, turn] of remaining.entries()) {
+        muse.turn(index + 3, turn.source, undefined, 250 + 100 * index);
+      }
+      await wait("live explanation stays selected when newer finals arrive", () => {
+        const current = latestFrame();
+        return (
+          current.includes("Understand · listening") &&
+          current.includes(" · newer") &&
+          current.includes(cutoff) &&
+          current.includes("Periksa kelayakan")
+        );
+      });
+      frame("live-newer");
+      await commandAndWait("\r", "Understand source 1/2 · original");
+      assert(latestFrame().includes(vet.source));
+      await commandAndWait("m\x1b", "live · listening");
+      await wait("synthetic WAV settled", () =>
+        muse.events.some((event) => event.type === "input-ended"),
+      );
+      muse.complete();
+      await wait(
+        "completed bilingual review",
+        () =>
+          latestFrame().includes("completed review") &&
+          translator.disconnected === understandTurns.length,
+      );
+      const normalize = (text) => text.replace(/\s+/g, " ").trim();
+      const latest = understandTurns.length;
+      for (const [index, turn] of [...understandTurns.entries()].reverse()) {
+        if (!turn.quote) continue;
+        await commandAndWait("h", `History · ${latest}/${latest} · translation`);
+        for (let position = latest - 1; position > index; position -= 1) {
+          await commandAndWait("\x1b[A", `History · ${position}/${latest} · translation`);
+        }
+        command("u");
+        await wait(
+          "Indonesian explanation: " + turn.quote,
+          () =>
+            latestFrame().includes("Understand · completed review") &&
+            turn.claims.every(([kind, text]) =>
+              normalize(latestFrame()).includes(
+                { stated: "Dinyatakan", inferred: "Inferensi", unknown: "Belum diketahui" }[kind] +
+                  " · " +
+                  text,
+              ),
+            ),
+        );
+        frame("explain-" + index);
+        await commandAndWait("\r", "Understand source 1/");
+        assert(normalize(latestFrame()).includes(turn.source));
+        const supporting = turn.claims.find((claim) => claim[2])?.[2];
+        if (supporting) {
+          await commandAndWait("\x1b[B", "Understand source 2/");
+          assert(normalize(latestFrame()).includes(supporting));
+          await commandAndWait("u", "Understand · completed review");
+        }
+        if (index === latest - 1) {
+          await resize(8, 48, "Understand source 1/");
+          assert(latestFrame().includes("Esc live") && latestFrame().includes("q exit"));
+          await commandAndWait("u", "Understand · completed review");
+          assert.match(latestFrame(), /as of \+\d+:\d{2}/);
+          await inspect("narrow-condition", "by noon Dinyatakan · " + turn.claims[0][1]);
+          assert(latestFrame().includes("Esc live") && latestFrame().includes("q exit"));
+          await resize(24, 100, "Understand · completed review");
+        }
+        await commandAndWait("\x1b", "live · completed review");
+      }
+      command("q");
+      assert.deepEqual(await close, [0, null]);
+      assert(!screen.alternate && screen.cursorVisible);
+      assert.equal(screen.alternateScrolls, 0);
+      return { name, checked, status: child.exitCode, sourceEvents: muse.events };
+    }
     if (catchUp) {
       const [change, decision, open] = catchUpClaims[bilingualCatchUp ? "id" : "en"];
       const stateHeading = bilingualCatchUp ? "Status diskusi" : "Discussion state";
@@ -244,7 +341,10 @@ async function runCase(name, fixture) {
       for (const [index, text] of catchUpEvidence.entries()) {
         muse.turn(index + 2, text, undefined, 150 + 100 * index);
       }
-      await wait("new finals retain the mark", () => latestFrame().includes("last understood"));
+      await wait("all new finals arrive without moving the mark", () => {
+        const current = latestFrame();
+        return current.includes("last understood") && current.includes("5 untranslated");
+      });
       await commandAndWait("c", "Recovering context");
       await wait("all three recap claims fit at 100 × 24", () =>
         [change, decision, open].every((claim) => current().includes(claim)),
@@ -590,6 +690,7 @@ const cases = [
   "reconnect",
   "catch-up",
   "catch-up-id",
+  "understand-id",
 ];
 for (const name of cases) {
   results.push(await runCase(name, fixture));

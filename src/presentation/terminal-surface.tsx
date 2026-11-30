@@ -4,6 +4,7 @@ import {
   type CatchUpPosition,
   type CatchUpView,
 } from "@modules/session/catch-up";
+import { understandCitations, type UnderstandView } from "@modules/session/understand";
 import { stripFormatting } from "@platform/output";
 import { Box, Text, renderToString, useInput, useStdin, type Key } from "ink";
 import { useState, type JSX } from "react";
@@ -34,8 +35,15 @@ export interface TerminalCatchUp {
   readonly citation: number | undefined;
 }
 
+export interface TerminalUnderstand {
+  readonly source: CatchUpPosition | undefined;
+  readonly view: UnderstandView | undefined;
+  readonly citation: number | undefined;
+}
+
 export interface TerminalState {
   readonly catchUp?: TerminalCatchUp;
+  readonly understand?: TerminalUnderstand;
   readonly snapshot: CaptionSnapshot;
   readonly history: boolean;
   readonly selectedId: string | undefined;
@@ -44,6 +52,15 @@ export interface TerminalState {
   readonly expired: boolean;
   readonly notices: readonly Disclosure[];
   readonly translation: TerminalTranslation | undefined;
+}
+
+export function canMarkLastUnderstood(state: TerminalState): boolean {
+  return (
+    state.history &&
+    state.selectedId !== undefined &&
+    state.catchUp?.citation === undefined &&
+    state.understand?.citation === undefined
+  );
 }
 
 interface Viewport {
@@ -327,10 +344,14 @@ function inkRows(text: string, columns: number): number {
 
 export function createCaptionRowMeasure(measure = inkRows) {
   const measurements = new WeakMap<
-    Caption | CatchUpClaim,
+    Caption | CatchUpClaim | UnderstandView,
     { readonly text: string; readonly columns: number; readonly rows: number }
   >();
-  return (caption: Caption | CatchUpClaim, text: string, columns: number): number => {
+  return (
+    caption: Caption | CatchUpClaim | UnderstandView,
+    text: string,
+    columns: number,
+  ): number => {
     const existing = measurements.get(caption);
     if (existing?.columns === columns && existing.text === text) return existing.rows;
     const rows = measure(text, columns);
@@ -373,20 +394,32 @@ function planLayout(
     recap?.status === "ready"
       ? recap.claims.map((claim) => measureCaption(claim, captionText(claim.text), width))
       : [];
-  const mode = recap !== undefined ? "Catch Up" : state.history ? "history" : "live";
+  const explanation = state.understand?.citation === undefined ? state.understand?.view : undefined;
+  const mode =
+    explanation !== undefined
+      ? "Understand"
+      : recap !== undefined
+        ? "Catch Up"
+        : state.history
+          ? "history"
+          : "live";
   const status = `${mode} · ${statusLabel(snapshot.status)}`;
   const stacked = inkRows(`urbuddy${brand} ${status}`, width) > 1;
-  const splitControls = state.history && state.catchUp?.citation === undefined && rows > 8;
+  const inspecting =
+    state.catchUp?.citation !== undefined || state.understand?.citation !== undefined;
+  const splitControls = state.history && !inspecting && rows > 8;
   const minimumBody =
-    recap?.status === "ready"
-      ? 4
-      : recap?.status === "pending"
-        ? 2
-        : selected !== undefined
-          ? 3
-          : latest !== undefined && translationMarker(latest)
-            ? 2
-            : 1;
+    explanation?.status === "ready"
+      ? 3
+      : recap?.status === "ready"
+        ? 4
+        : recap?.status === "pending"
+          ? 2
+          : selected !== undefined
+            ? 3
+            : latest !== undefined && translationMarker(latest)
+              ? 2
+              : 1;
   let spare = rows - (stacked ? 2 : 1) - (splitControls ? 2 : 1) - minimumBody;
 
   const counters = sessionCounters(snapshot, width < 60).join(" · ");
@@ -424,9 +457,7 @@ function planLayout(
     1 + recapLines.reduce((total, lines) => total + lines + 1, 0) <= bodyRows;
 
   const track =
-    selected === undefined
-      ? undefined
-      : captionTrack(selected, state.original || state.catchUp?.citation !== undefined);
+    selected === undefined ? undefined : captionTrack(selected, state.original || inspecting);
   const settled = snapshot.rows.filter((row) => row.final);
   const liveRows = latest?.final === false ? [...settled, latest] : settled;
   return {
@@ -440,6 +471,11 @@ function planLayout(
     counterRows,
     bodyRows,
     recap,
+    explanation,
+    explanationLines:
+      explanation?.status === "ready"
+        ? measureCaption(explanation, explanationText(explanation), width)
+        : 1,
     showAllClaims,
     recapLineCount: recapLines[state.catchUp?.selected ?? 0] ?? 1,
     details: diagnostics ? { visible: visibleDetails, clipped: detailsClipped } : undefined,
@@ -455,7 +491,7 @@ function planLayout(
           }
         : undefined,
     conversation:
-      state.history || recap !== undefined
+      state.history || recap !== undefined || explanation !== undefined
         ? undefined
         : selectBlocks(liveRows, state.original, textWidth, bodyRows, measureCaption),
   };
@@ -547,6 +583,29 @@ function SessionControls({
   const diagnostics = compact ? "diag" : "diagnostics";
   const catchUp = state.catchUp;
   const compactRecap = layout.width < 76;
+  if (layout.explanation !== undefined || state.understand?.citation !== undefined) {
+    return (
+      <KeyboardHints
+        hints={[
+          ...(state.understand?.citation !== undefined
+            ? ([
+                ["↑↓", ""],
+                ["U", compact ? "" : "explanation"],
+              ] as const)
+            : layout.explanation?.status === "ready"
+              ? ([
+                  ["Enter", compact ? "" : "source"],
+                  ["U", compact ? "" : "refresh"],
+                ] as const)
+              : []),
+          ["PgUp/Dn", ""],
+          ["H", ""],
+          ["Esc", "live"],
+          ["q", exitLabel],
+        ]}
+      />
+    );
+  }
   if (layout.recap !== undefined) {
     const ready = layout.recap.status === "ready";
     return (
@@ -574,6 +633,7 @@ function SessionControls({
           ["↑↓", compact ? "" : "citations"],
           ["PgUp/Dn", ""],
           ["C", "recap"],
+          ...(state.understand === undefined ? [] : ([["U", ""]] as const)),
           ["Esc", "live"],
           ["q", exitLabel],
         ]}
@@ -587,8 +647,9 @@ function SessionControls({
           ["↑↓", ""],
           ["PgUp/Dn", ""],
           ["O", ""],
-          ["M", "mark"],
+          ["M", state.understand === undefined ? "mark" : ""],
           ["C", ""],
+          ...(state.understand === undefined ? [] : ([["U", ""]] as const)),
           ["Esc", "live"],
           ["q", exitLabel],
         ]}
@@ -614,7 +675,17 @@ function SessionControls({
     ["q", exitLabel],
   ];
   if (!layout.splitControls) {
-    return <KeyboardHints hints={[["↑↓", ""], ["PgUp/PgDn", ""], ["O", ""], ...global]} />;
+    return (
+      <KeyboardHints
+        hints={[
+          ["↑↓", ""],
+          ["PgUp/Dn", ""],
+          ["O", ""],
+          ...(state.understand === undefined ? [] : ([["U", ""]] as const)),
+          ...global,
+        ]}
+      />
+    );
   }
   return (
     <>
@@ -623,6 +694,9 @@ function SessionControls({
           ["↑↓", "select"],
           ["PgUp/PgDn", "page"],
           ["O", "original"],
+          ...(state.understand === undefined
+            ? []
+            : ([["U", compact ? "" : "understand"]] as const)),
           ...(catchUp === undefined
             ? []
             : ([
@@ -756,6 +830,67 @@ function CatchUpViewBody({
   );
 }
 
+function explanationText(view: Extract<UnderstandView, { status: "ready" }>): string {
+  const labels =
+    view.range.targetLanguage.split("-")[0] === "id"
+      ? { stated: "Dinyatakan", inferred: "Inferensi", unknown: "Belum diketahui" }
+      : { stated: "Stated", inferred: "Inferred", unknown: "Unknown" };
+  return [
+    captionText(view.quote),
+    ...view.claims.map((claim) => `${labels[claim.kind]} · ${captionText(claim.text)}`),
+  ].join("\n");
+}
+
+function UnderstandBody({
+  view,
+  snapshot,
+  width,
+  rows,
+  lineCount,
+}: {
+  readonly view: UnderstandView;
+  readonly snapshot: CaptionSnapshot;
+  readonly width: number;
+  readonly rows: number;
+  readonly lineCount: number;
+}): JSX.Element {
+  const [offset, setOffset] = useState(0);
+  if (view.status !== "ready")
+    return (
+      <Text wrap="truncate-end" color={AMBER}>
+        {view.status === "unavailable"
+          ? view.reason
+          : view.range.targetLanguage.split("-")[0] === "id"
+            ? "Menyiapkan penjelasan…"
+            : "Preparing explanation…"}
+      </Text>
+    );
+  const { range } = view;
+  const newer =
+    (snapshot.highestEvictedFinalSequence ?? -1) > range.cutoff ||
+    snapshot.rows.some((row) => (row.finalized?.sequence ?? -1) > range.cutoff);
+  return (
+    <>
+      <Text color={CYAN} wrap="truncate-end">
+        {width < 60 ? "" : `${range.targetLanguage} · `}
+        as of {elapsed(range.cutoffAtMs)}
+        {range.omitted ? (width < 60 ? " · omitted" : " · context omitted") : ""}
+        {range.uncertain ? " · uncertain" : ""}
+        {newer ? " · newer" : ""}
+      </Text>
+      <ScrollViewport
+        columns={width}
+        rows={rows - 2}
+        lineCount={lineCount}
+        offset={offset}
+        setOffset={setOffset}
+      >
+        <Text wrap="wrap">{explanationText(view)}</Text>
+      </ScrollViewport>
+    </>
+  );
+}
+
 export type TerminalAction =
   | "cancel"
   | "stop"
@@ -767,6 +902,7 @@ export type TerminalAction =
   | "down"
   | "mark"
   | "catch-up"
+  | "understand"
   | "citation";
 type DispatchAction = (action: TerminalAction) => void;
 
@@ -792,6 +928,8 @@ function terminalAction(input: string, key: Key): TerminalAction | undefined {
       return "mark";
     case "c":
       return "catch-up";
+    case "u":
+      return "understand";
     default:
       return undefined;
   }
@@ -812,7 +950,9 @@ function TerminalApp({
   useInput(
     (input, key) => {
       const action = terminalAction(input, key);
-      if (action !== undefined) onAction(action);
+      if (action === undefined) return;
+      if (action === "mark" && !canMarkLastUnderstood(state)) return;
+      onAction(action);
     },
     { isActive: isRawModeSupported },
   );
@@ -836,7 +976,16 @@ function TerminalApp({
       <Box width={layout.width} flexDirection="column" flexShrink={0}>
         <SessionHeader layout={layout} state={state} />
         <SessionNotices layout={layout} snapshot={state.snapshot} />
-        {layout.recap !== undefined && state.catchUp !== undefined ? (
+        {layout.explanation !== undefined ? (
+          <UnderstandBody
+            key={state.understand?.source?.id}
+            view={layout.explanation}
+            snapshot={state.snapshot}
+            width={layout.width}
+            rows={layout.bodyRows}
+            lineCount={layout.explanationLines}
+          />
+        ) : layout.recap !== undefined && state.catchUp !== undefined ? (
           <CatchUpViewBody
             view={layout.recap}
             selected={state.catchUp.selected}
@@ -851,16 +1000,18 @@ function TerminalApp({
             key={`${history.row.id}:${state.original}:${history.track.label}:${state.catchUp?.citation ?? "history"}`}
             {...history}
             evidenceLabel={
-              state.catchUp?.citation !== undefined
-                ? `Citation ${state.catchUp.citation + 1}/${
-                    state.catchUp.view?.status === "ready"
-                      ? (state.catchUp.view.claims[state.catchUp.selected]?.citations.length ?? 0)
-                      : 0
-                  }`
-                : state.catchUp?.anchor?.id === history.row.id &&
-                    state.catchUp.anchor.revision === history.row.revision
-                  ? "History · last understood"
-                  : undefined
+              state.understand?.citation !== undefined && state.understand.view?.status === "ready"
+                ? `Understand source ${state.understand.citation + 1}/${understandCitations(state.understand.view).length}`
+                : state.catchUp?.citation !== undefined
+                  ? `Citation ${state.catchUp.citation + 1}/${
+                      state.catchUp.view?.status === "ready"
+                        ? (state.catchUp.view.claims[state.catchUp.selected]?.citations.length ?? 0)
+                        : 0
+                    }`
+                  : state.catchUp?.anchor?.id === history.row.id &&
+                      state.catchUp.anchor.revision === history.row.revision
+                    ? "History · last understood"
+                    : undefined
             }
             width={layout.width}
             rows={layout.bodyRows - 2}

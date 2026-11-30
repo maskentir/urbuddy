@@ -1,14 +1,15 @@
 import { z } from "zod";
 
+import { createAssistanceSlot } from "./assistance.js";
 import type { Caption, CaptionSnapshot } from "./captions.js";
 
 const MAX_EVIDENCE_BYTES = 24 * 1024;
 const sectionOrder = { changes: 0, state: 1, open: 2 };
-const citationSchema = z.strictObject({
+export const citationSchema = z.strictObject({
   id: z.string().min(1),
   revision: z.number().int().nonnegative(),
 });
-const positionSchema = citationSchema.extend({
+export const positionSchema = citationSchema.extend({
   sequence: z.number().int().nonnegative(),
   atMs: z.number().nonnegative(),
 });
@@ -51,7 +52,7 @@ export function catchUpPosition(row: Caption): CatchUpPosition | undefined {
     : undefined;
 }
 
-function matches(left: CatchUpCitation, right: CatchUpCitation): boolean {
+export function matches(left: CatchUpCitation, right: CatchUpCitation): boolean {
   return left.id === right.id && left.revision === right.revision;
 }
 
@@ -138,7 +139,7 @@ export function readCatchUp(request: CatchUpRequest, value: unknown, snapshot: C
   };
 }
 
-function samePosition(left: CatchUpPosition, right: CatchUpPosition): boolean {
+export function samePosition(left: CatchUpPosition, right: CatchUpPosition): boolean {
   return matches(left, right) && left.sequence === right.sequence && left.atMs === right.atMs;
 }
 
@@ -163,28 +164,20 @@ export interface CatchUpSession {
   close(): Promise<boolean>;
 }
 
-const CATCH_UP_DEADLINE_MS = 3_000;
-
 export function createCatchUpSession(
   sessionId: string,
   targetLanguage: string,
   snapshot: () => CaptionSnapshot,
   operation: CatchUpOperation,
   sessionSignal: AbortSignal,
+  slot = createAssistanceSlot(sessionSignal),
 ): CatchUpSession {
   let generation = 0;
-  let active:
-    | {
-        readonly controller: AbortController;
-        readonly drained: Promise<boolean>;
-      }
-    | undefined;
-
   return {
     request(anchor, publish) {
-      if (sessionSignal.aborted) return { status: "unavailable", reason: "Session ended" };
-      if (active !== undefined) {
-        active.controller.abort();
+      if (slot.ended) return { status: "unavailable", reason: "Session ended" };
+      if (slot.busy) {
+        slot.cancel();
         return { status: "unavailable", reason: "Catch Up is still settling" };
       }
       const current = snapshot();
@@ -207,54 +200,33 @@ export function createCatchUpSession(
         partial: request.partial,
         uncertain: request.uncertain,
       };
-      const controller = new AbortController();
-      const deadline = AbortSignal.timeout(CATCH_UP_DEADLINE_MS);
-      const signal = AbortSignal.any([controller.signal, deadline, sessionSignal]);
-      const completion = Promise.withResolvers<boolean>();
-      const onTimeout = () => {
-        completion.resolve(false);
-        if (!controller.signal.aborted && !sessionSignal.aborted) {
-          publish({ status: "unavailable", reason: "Catch Up timed out · H history" });
-        }
-      };
-      deadline.addEventListener("abort", onTimeout, { once: true });
-      active = { controller, drained: completion.promise };
-      void Promise.resolve().then(async () => {
-        let value: unknown;
-        try {
-          signal.throwIfAborted();
-          value = await operation(request, signal);
-        } catch {
-          if (!signal.aborted)
-            publish({ status: "unavailable", reason: "Catch Up failed · H history" });
-          return;
-        } finally {
-          active = undefined;
-          deadline.removeEventListener("abort", onTimeout);
-          completion.resolve(true);
-        }
-        if (signal.aborted) return;
-        const result = readCatchUp(request, value, snapshot());
-        publish(
-          result !== undefined && result.claims.length > 0
-            ? {
-                status: "ready",
-                range: { ...range, partial: result.partial },
-                claims: result.claims,
-                evidence: request.evidence.map(({ id, revision }) => ({ id, revision })),
-              }
-            : { status: "unavailable", reason: "Insufficient verified evidence · H history" },
-        );
-      });
+      slot.start(
+        (signal) => operation(request, signal),
+        (outcome) => {
+          if (outcome.type !== "result") {
+            publish({
+              status: "unavailable",
+              reason: `Catch Up ${outcome.type === "failed" ? "failed" : "timed out"} · H history`,
+            });
+            return;
+          }
+          const result = readCatchUp(request, outcome.value, snapshot());
+          publish(
+            result !== undefined && result.claims.length > 0
+              ? {
+                  status: "ready",
+                  range: { ...range, partial: result.partial },
+                  claims: result.claims,
+                  evidence: request.evidence.map(({ id, revision }) => ({ id, revision })),
+                }
+              : { status: "unavailable", reason: "Insufficient verified evidence · H history" },
+          );
+        },
+      );
       return { status: "pending", range };
     },
-    cancel() {
-      active?.controller.abort();
-    },
-    async close() {
-      active?.controller.abort();
-      return await (active?.drained ?? true);
-    },
+    cancel: slot.cancel,
+    close: slot.close,
   };
 }
 
