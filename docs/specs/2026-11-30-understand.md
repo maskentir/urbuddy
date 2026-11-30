@@ -45,7 +45,10 @@ changed over a span. Translation still provides the caption track.
    four preceding finals and the first following final if already
    retained, so an adjacent clarification can be considered. Freeze the
    cutoff at invocation. Start with an 8 KiB UTF-8 text budget and keep
-   whole captions. Flag omissions and uncertainty. Where a gap cannot be
+   whole captions. Flag context as omitted only when evidence inside that
+   window is missing: a whole caption dropped by the byte budget, or
+   retained history evicted inside it. The window bound itself and a short
+   session start are not omissions. Flag uncertainty. Where a gap cannot be
    localized, withhold any interpretation that depends on the missing
    context. Original text alone can still support a literal explanation.
 2. **Run one explicit operation.** Use the existing transcribe-port test
@@ -160,8 +163,9 @@ authored Indonesian explanations and local loopback caption translations.
 Start with a 100 × 24 viewport. After completed review, use H and Up to
 select an utterance and U to explain it. Enter opens the exact original.
 Use Up and Down to inspect cited originals, U to return to the
-explanation, and one Esc to return to Live. Resize to 48 × 8 and use
-Page Down to recover the full conditional clause.
+explanation, and one Esc to return to Live. Resize to 48 × 8: the header
+keeps the cutoff, qualifiers, and quoted expression, and the first claim is
+the first body line. Use Page Down to recover the full conditional clause.
 
 ```sh
 pnpm build && node tooling/terminal-walkthrough.mjs --understand
