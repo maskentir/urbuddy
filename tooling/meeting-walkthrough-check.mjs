@@ -17,81 +17,130 @@ const walkthroughScript = fileURLToPath(new URL("./terminal-walkthrough.mjs", im
 const timeoutMs = humanPace ? 90_000 : 5_000;
 const phase = humanPace ? "listening" : "completed review";
 
+const startupMs = humanPace ? 60_000 : 15_000;
+const stopGraceMs = 5_000;
+
 const changes = new EventEmitter();
-const walkthrough = spawn(
-  process.execPath,
-  [walkthroughScript, "--meeting", ...(humanPace ? ["--human-pace"] : [])],
-  { env: { ...process.env, URBUDDY_WALKTHROUGH_ROOT: join(evidenceRoot, "fixture") } },
+const evidence = { log: "", output: "", errors: "" };
+const startedAt = performance.now();
+const elapsed = () => Math.round(performance.now() - startedAt);
+
+function track(name, proc) {
+  const tracked = { name, proc, exit: undefined };
+  tracked.settled = new Promise((resolve) => {
+    const settle = (exit) => {
+      if (tracked.exit !== undefined) return;
+      tracked.exit = exit;
+      changes.emit("change");
+      resolve(exit);
+    };
+    proc.once("error", (error) => settle({ error: error.message }));
+    proc.once("close", (code, signal) => settle({ code, signal }));
+  });
+  proc.stdin.on("error", (error) => (evidence.errors += `${name} stdin: ${error.message}\n`));
+  return tracked;
+}
+
+async function stop(tracked, signal) {
+  if (tracked.exit !== undefined) return;
+  tracked.proc.kill(signal);
+  const grace = AbortSignal.timeout(stopGraceMs);
+  const stopped = await Promise.race([
+    tracked.settled.then(() => true),
+    once(grace, "abort").then(() => false),
+  ]);
+  if (stopped) return;
+  evidence.errors += `${tracked.name} ignored ${signal} for ${stopGraceMs} ms; sending SIGKILL\n`;
+  tracked.proc.kill("SIGKILL");
+  await tracked.settled;
+}
+
+const walkthrough = track(
+  "walkthrough",
+  spawn(
+    process.execPath,
+    [walkthroughScript, "--meeting", ...(humanPace ? ["--human-pace"] : [])],
+    {
+      env: { ...process.env, URBUDDY_WALKTHROUGH_ROOT: join(evidenceRoot, "fixture") },
+    },
+  ),
 );
-let log = "";
-for (const stream of [walkthrough.stdout, walkthrough.stderr]) {
+for (const stream of [walkthrough.proc.stdout, walkthrough.proc.stderr]) {
   stream.setEncoding("utf8").on("data", (chunk) => {
-    log += chunk;
+    evidence.log += chunk;
     changes.emit("change");
   });
 }
-while (!log.includes("Ctrl-C here")) await once(changes, "change");
-const shell = log
-  .split("\n")
-  .find((line) => line.includes("URBUDDY_TRANSCRIBE_ENDPOINT"))
-  ?.trim();
-assert(shell, "the walkthrough prints the terminal command");
-
-const child = spawn("python3", ["-c", ptyRelay, "/bin/sh", "-c", shell], {
-  env: {
-    PATH: process.env.PATH,
-    TERM: "xterm-256color",
-    FORCE_COLOR: "1",
-    URBUDDY_PTY_ROWS: "24",
-    URBUDDY_PTY_COLUMNS: "100",
-    URBUDDY_PTY_PREFILL: "0",
-  },
-});
-let exited = false;
-const close = once(child, "close").then((result) => {
-  exited = true;
-  changes.emit("change");
-  return result;
-});
-const startedAt = performance.now();
-const elapsed = () => Math.round(performance.now() - startedAt);
+let pty;
 const screen = new TerminalViewport(24, 100);
 const backlog = [];
 let sampledAt = 0;
-let output = "";
-let errors = "";
-child.stdout.setEncoding("utf8").on("data", (chunk) => {
-  output += chunk;
-  screen.feed(chunk);
-  const complete = screen.after(sampledAt);
-  if (complete.includes("urbuddy")) {
-    sampledAt = screen.frame.offset;
-    const untranslated = Number(complete.match(/(\d+) untranslated/)?.[1] ?? 0);
-    if (backlog.at(-1)?.untranslated !== untranslated)
-      backlog.push({ ms: elapsed(), untranslated });
+
+function unexpectedExit() {
+  const exited = [walkthrough, pty].find((tracked) => tracked?.exit !== undefined);
+  return exited && `${exited.name} exited early: ${JSON.stringify(exited.exit)}`;
+}
+
+async function waitFor(label, condition, limitMs) {
+  const signal = AbortSignal.timeout(limitMs);
+  try {
+    while (!condition()) {
+      const exit = unexpectedExit();
+      if (exit) throw new Error(exit);
+      await once(changes, "change", { signal });
+    }
+  } catch (error) {
+    const cause = signal.aborted ? new Error(`timed out after ${limitMs} ms`) : error;
+    throw new Error(`meeting walkthrough: ${label} failed`, { cause });
   }
-  changes.emit("change");
-});
-child.stderr.setEncoding("utf8").on("data", (chunk) => (errors += chunk));
+}
+
+function startPty() {
+  const shell = evidence.log
+    .split("\n")
+    .find((line) => line.includes("URBUDDY_TRANSCRIBE_ENDPOINT"))
+    ?.trim();
+  assert(shell, "the walkthrough prints the terminal command");
+  pty = track(
+    "pty",
+    spawn("python3", ["-c", ptyRelay, "/bin/sh", "-c", shell], {
+      env: {
+        PATH: process.env.PATH,
+        TERM: "xterm-256color",
+        FORCE_COLOR: "1",
+        URBUDDY_PTY_ROWS: "24",
+        URBUDDY_PTY_COLUMNS: "100",
+        URBUDDY_PTY_PREFILL: "0",
+      },
+    }),
+  );
+  pty.proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+    evidence.output += chunk;
+    screen.feed(chunk);
+    const complete = screen.after(sampledAt);
+    if (complete.includes("urbuddy")) {
+      sampledAt = screen.frame.offset;
+      const untranslated = Number(complete.match(/(\d+) untranslated/)?.[1] ?? 0);
+      if (backlog.at(-1)?.untranslated !== untranslated)
+        backlog.push({ ms: elapsed(), untranslated });
+    }
+    changes.emit("change");
+  });
+  pty.proc.stderr.setEncoding("utf8").on("data", (chunk) => (evidence.errors += chunk));
+}
 
 const checks = [];
 const flat = (text) => text.replace(/\s+/g, " ");
 const frame = () => screen.after(0);
 const key = (data) => {
   if (Array.isArray(data)) screen.resize(...data);
-  child.stdin.write(`${JSON.stringify(data)}\n`);
+  pty.proc.stdin.write(`${JSON.stringify(data)}\n`);
 };
-const release = () => walkthrough.stdin.write("\n");
+const release = () => walkthrough.proc.stdin.write("\n");
 async function expect(label, predicate, limitMs = timeoutMs, after = 0) {
   const name = `${String(checks.length + 1).padStart(3, "0")}-${label.replace(/[^a-z0-9]+/gi, "-").slice(0, 60)}.txt`;
   try {
-    const signal = AbortSignal.timeout(limitMs);
-    while (!predicate(flat(screen.after(after)))) {
-      assert(!exited, "PTY exited early");
-      await once(changes, "change", { signal });
-    }
-  } catch (error) {
-    throw new Error(`meeting walkthrough: ${label} failed`, { cause: error });
+    await waitFor(label, () => predicate(flat(screen.after(after))), limitMs);
   } finally {
     writeFileSync(join(evidenceRoot, name), frame() + "\n");
   }
@@ -111,7 +160,7 @@ const narrow = (text) => (current) => {
   return lines.length <= 8 && lines.every((line) => line.length <= 48) && current.includes(text);
 };
 const press = async (data, label, predicate) => {
-  const after = output.length;
+  const after = evidence.output.length;
   key(data);
   await expect(label, predicate, timeoutMs, after);
 };
@@ -126,7 +175,10 @@ const understandLatest = understandBase + understandTurns.length;
 const total = Object.values(meetingSegments).flat().length;
 const claimLabels = { stated: "Dinyatakan", inferred: "Inferensi", unknown: "Belum diketahui" };
 
+let failure;
 try {
+  await waitFor("walkthrough startup", () => evidence.log.includes("Ctrl-C here"), startupMs);
+  startPty();
   await expect("1 live bilingual opening caption", has(anchor.translation));
   await press("h", "1 history opens on the opening", has("History · 1/1"));
   await press("m", "1 mark last understood", has("last understood"));
@@ -255,23 +307,46 @@ try {
     await press("\x1b", "6 back to live", mode("live · completed review"));
   }
   key("q");
-  assert.deepEqual(await close, [0, null]);
+  const exit = await Promise.race([
+    pty.settled,
+    once(AbortSignal.timeout(timeoutMs), "abort").then(() => undefined),
+  ]);
+  assert.deepEqual(exit, { code: 0, signal: null }, "q restores the shell and exits 0");
   assert(!screen.alternate && screen.cursorVisible);
-  const peak = Math.max(...backlog.map((sample) => sample.untranslated));
+} catch (error) {
+  failure = error;
+} finally {
+  if (pty !== undefined) await stop(pty, "SIGTERM");
+  await stop(walkthrough, "SIGINT");
+  const peak = Math.max(0, ...backlog.map((sample) => sample.untranslated));
+  writeFileSync(join(evidenceRoot, "pty.ansi"), evidence.output);
+  writeFileSync(join(evidenceRoot, "pty.stderr.txt"), evidence.errors);
+  writeFileSync(join(evidenceRoot, "walkthrough.log"), evidence.log);
   writeFileSync(
     join(evidenceRoot, "manifest.json"),
-    `${JSON.stringify({ humanPace, checks, backlog, peak, walkthrough: log }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        status: failure === undefined ? "pass" : "fail",
+        ...(failure === undefined
+          ? {}
+          : { failure: failure.message, cause: String(failure.cause ?? "") }),
+        humanPace,
+        exits: { walkthrough: walkthrough.exit, pty: pty?.exit },
+        checks,
+        backlog,
+        peak,
+      },
+      null,
+      2,
+    )}\n`,
   );
-  console.log(
-    `meeting-walkthrough: PASS pace=${humanPace ? "human" : "machine"} checks=${checks.length} ` +
-      `untranslated-peak=${peak} elapsed=${elapsed()}ms evidence=${evidenceRoot}`,
-  );
-} finally {
-  writeFileSync(join(evidenceRoot, "pty.ansi"), output);
-  writeFileSync(join(evidenceRoot, "pty.stderr.txt"), errors);
-  child.stdin.end();
-  if (!exited) child.kill();
-  await close;
-  walkthrough.kill("SIGINT");
-  if (walkthrough.exitCode === null) await once(walkthrough, "close");
+  const summary =
+    `pace=${humanPace ? "human" : "machine"} checks=${checks.length} ` +
+    `untranslated-peak=${peak} elapsed=${elapsed()}ms evidence=${evidenceRoot}`;
+  if (failure === undefined) console.log(`meeting-walkthrough: PASS ${summary}`);
+  else {
+    console.error(`meeting-walkthrough: FAIL ${summary}`);
+    console.error(failure);
+    process.exitCode = 1;
+  }
 }
