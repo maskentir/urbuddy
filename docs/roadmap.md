@@ -151,6 +151,12 @@ implementation order only. Respond, paid inference, private capture or
 transmission, and production release remain outside scope. See the
 [Understand owner decision](./specs/2026-11-30-understand.md#understand-implementation-order-exception).
 
+On 2026-11-30 the owner separately authorized experimental Respond under
+the [Respond implementation-order exception](./specs/2026-11-30-respond.md#respond-implementation-order-exception).
+The approval covers deterministic offline implementation and draft review.
+Milestone 4 and 5 acceptance criteria, model and human qualification, and
+release gates remain in force.
+
 Scope: catch-up over session evidence, contextual explanations,
 response drafting the user approves before sending.
 

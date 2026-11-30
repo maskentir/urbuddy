@@ -7,6 +7,7 @@ import {
   retainCatchUp,
   type CatchUpSession,
 } from "@modules/session/catch-up";
+import { respondCitations, retainRespond, type RespondSession } from "@modules/session/respond";
 import {
   retainUnderstand,
   understandCitations,
@@ -22,6 +23,7 @@ import {
   type TerminalAction,
   type TerminalCatchUp,
   type TerminalState,
+  type TerminalRespond,
   type TerminalUnderstand,
 } from "./terminal-surface.js";
 
@@ -38,9 +40,11 @@ export function openTerminal(
   cancel: () => void,
   catchUp?: CatchUpSession,
   understand?: UnderstandSession,
+  respond?: RespondSession,
 ): TerminalHandle {
   let state: TerminalState = {
     ...initial,
+    ...(respond === undefined ? {} : { respond: { view: undefined, citation: undefined } }),
     ...(catchUp === undefined
       ? {}
       : { catchUp: { anchor: undefined, view: undefined, selected: 0, citation: undefined } }),
@@ -198,8 +202,90 @@ export function openTerminal(
     return action === "original" && current.citation !== undefined;
   };
 
+  const setRespond = (next: TerminalRespond): void => {
+    const reference =
+      next.view === undefined || next.citation === undefined
+        ? undefined
+        : respondCitations(next.view)[next.citation];
+    const row = reference === undefined ? undefined : catchUpSource(state.snapshot, reference);
+    state = {
+      ...state,
+      respond: row ? next : { ...next, citation: undefined },
+      history: row !== undefined,
+      selectedId: row?.id,
+      expired: false,
+    };
+  };
+
+  const onRespond = (action: TerminalAction): boolean => {
+    const current = state.respond;
+    if (respond === undefined || current === undefined) return false;
+    if (action === "respond") {
+      if (current.citation !== undefined) {
+        setRespond({ ...current, citation: undefined });
+        return true;
+      }
+      if (
+        state.catchUp?.view !== undefined ||
+        state.catchUp?.citation !== undefined ||
+        state.understand?.view !== undefined ||
+        state.understand?.citation !== undefined
+      )
+        return true;
+      const row = state.history
+        ? state.snapshot.rows.find((item) => item.id === state.selectedId)
+        : undefined;
+      const selected = current.view?.selected ?? (row && catchUpPosition(row));
+      if (selected === undefined) return true;
+      const view = respond.request(selected, (view) => {
+        if (closed) return;
+        setRespond({ view, citation: undefined });
+        repaint();
+      });
+      setRespond({ view, citation: undefined });
+      return true;
+    }
+    if (current.view === undefined) return false;
+    switch (action) {
+      case "live":
+      case "history": {
+        respond.cancel();
+        const question = catchUpSource(state.snapshot, current.view.selected);
+        setRespond({ view: undefined, citation: undefined });
+        if (action === "live") return false;
+        state = {
+          ...state,
+          history: true,
+          selectedId: question?.id ?? state.snapshot.rows.at(-1)?.id,
+        };
+        return true;
+      }
+      case "citation":
+        if (current.citation === undefined && current.view.status !== "pending")
+          setRespond({ ...current, citation: 0 });
+        return true;
+      case "up":
+      case "down":
+        if (current.citation !== undefined) {
+          const maximum = respondCitations(current.view).length - 1;
+          setRespond({
+            ...current,
+            citation: Math.max(0, Math.min(maximum, current.citation + (action === "up" ? -1 : 1))),
+          });
+        }
+        return true;
+      case "mark":
+      case "original":
+      case "catch-up":
+      case "understand":
+        return true;
+      default:
+        return false;
+    }
+  };
+
   const onAction = (action: TerminalAction): void => {
-    if (onUnderstand(action) || onCatchUp(action)) {
+    if (onRespond(action) || onUnderstand(action) || onCatchUp(action)) {
       repaint();
       return;
     }
@@ -207,7 +293,8 @@ export function openTerminal(
       action === "mark" ||
       action === "catch-up" ||
       action === "citation" ||
-      action === "understand"
+      action === "understand" ||
+      action === "respond"
     )
       return;
     if (action === "stop") stop();
@@ -304,6 +391,11 @@ export function openTerminal(
       if (explanation?.view !== undefined) {
         const view = retainUnderstand(explanation.view, snapshot);
         if (view !== explanation.view) setUnderstand({ ...explanation, view, citation: undefined });
+      }
+      const response = state.respond;
+      if (response?.view !== undefined) {
+        const view = retainRespond(response.view, snapshot);
+        if (view !== response.view) setRespond({ view, citation: undefined });
       }
       repaint();
     },

@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { respondTurns } from "./respond-fixtures.mjs";
 import {
   catchUpAnchor,
   catchUpEvidence,
@@ -17,6 +18,8 @@ import {
 import { understandTurns } from "./understand-fixtures.mjs";
 
 const understand = process.argv.includes("--understand");
+const respond = process.argv.includes("--respond");
+const assistanceTurns = respond ? respondTurns : understand ? understandTurns : undefined;
 const catchUp = process.argv.includes("--catch-up");
 const cli = fileURLToPath(new URL("../dist/bootstrap/main.js", import.meta.url));
 const catchUpEntry = fileURLToPath(new URL("./catch-up-smoke-entry.mjs", import.meta.url));
@@ -41,14 +44,14 @@ assert.equal(
 const changes = new EventEmitter();
 const muse = startMuse(
   changes,
-  understand ? understandTurns[0].source : catchUp ? catchUpAnchor : mergedSource,
+  assistanceTurns?.[0].source ?? (catchUp ? catchUpAnchor : mergedSource),
 );
 const translator = startTranslation(
   changes,
   false,
   (source) =>
-    (understand
-      ? understandTurns.find((turn) => turn.source === source)?.translation
+    (assistanceTurns
+      ? assistanceTurns.find((turn) => turn.source === source)?.translation
       : (catchUp ? catchUpTranslationsId : translations).get(source)) ?? "",
   catchUp ? 1_200 : 600,
 );
@@ -61,8 +64,8 @@ const command = [
   `URBUDDY_TRANSLATE_ENDPOINT=${translateEndpoint}`,
   ...[
     process.execPath,
-    ...(catchUp || understand
-      ? [catchUpEntry, fixture.path, understand ? "understand" : "id"]
+    ...(catchUp || assistanceTurns
+      ? [catchUpEntry, fixture.path, respond ? "respond" : understand ? "understand" : "id"]
       : [
           cli,
           "--allow-egress",
@@ -80,7 +83,20 @@ console.log("Run this in a second terminal:");
 console.log("");
 console.log(`  ${command}`);
 console.log("");
-if (understand) {
+if (respond) {
+  console.log(
+    "Tunggu completed review. Tekan H lalu R untuk pertanyaan terakhir. Ketersediaan Anda perlu dikonfirmasi dan tidak ada saran untuk diucapkan.",
+  );
+  console.log(
+    "Esc kembali ke Live. Tekan H, Up sekali, lalu R untuk klarifikasi. Ulangi dengan Up dua kali untuk jawaban tentang pilot.",
+  );
+  console.log(
+    "Periksa kondisi uji staging dan batas pukul 12.00. Enter membuka sumber Inggris, Down memilih sumber pendukung, R kembali ke saran.",
+  );
+  console.log(
+    "Coba 48 × 8 dan Page Down. Esc kembali ke Live dan Q keluar. Semua saran dan terjemahan disiapkan sebagai fixture offline.",
+  );
+} else if (understand) {
   console.log(
     "Tunggu completed review, lalu H untuk membuka caption terakhir. Tekan U untuk memeriksa komitmen bersyarat dan batas pukul 12.00.",
   );
@@ -137,10 +153,10 @@ changes.on("change", () => {
   const firstAudio = muse.events.find((event) => event.type === "first-audio");
   if (firstAudio !== undefined && !scheduled) {
     scheduled = true;
-    if (understand) {
+    if (assistanceTurns) {
       setTimeout(() => muse.final(), 400);
       setTimeout(() => {
-        for (const [index, turn] of understandTurns.slice(1).entries()) {
+        for (const [index, turn] of assistanceTurns.slice(1).entries()) {
           muse.turn(index + 2, turn.source, undefined, 550 + 100 * index);
         }
       }, 1_300);
