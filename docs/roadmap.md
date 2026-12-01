@@ -157,6 +157,45 @@ The approval covers deterministic offline implementation and draft review.
 Milestone 4 and 5 acceptance criteria, model and human qualification, and
 release gates remain in force.
 
+**Experimental state (2026-12-01).** Experimental Catch Up
+([PR #18](https://github.com/maskentir/urbuddy/pull/18), `53ea77e`),
+Understand ([PR #19](https://github.com/maskentir/urbuddy/pull/19),
+`4e18ce0`), and Respond ([PR #20](https://github.com/maskentir/urbuddy/pull/20),
+`2f00104`) are merged. They are verified only offline and against authored
+fixtures. The integrated meeting walkthrough
+([PR #21](https://github.com/maskentir/urbuddy/pull/21), `a6ca1bd`) runs in
+CI, and its evidence-signal and constrained-layout correction
+([PR #23](https://github.com/maskentir/urbuddy/pull/23), `5f75510`) is
+merged. The owner froze the experimental assistance surface on 2026-12-01:
+no further speculative UX polishing or architecture change before model
+and human qualification.
+
+The surface has no model-backed operation in production; every result
+comes from authored fixtures.
+
+The single authorized
+[assistance qualification](./qualification/assistance-qualification-2026-12-01.md)
+attempt ran on 2026-12-01:
+
+- **Product lifecycle failed.** At real latency all 18 assistance
+  requests exceeded the 3 s deadline, so no answer was shown.
+- **Semantic qualification is pending** bilingual human review.
+- **Deadline counterfactual.** A longer deadline would turn Respond
+  timeouts mostly into stale results. For Understand and Catch Up it would
+  make answers available, but their usefulness is unestablished.
+
+**Unresolved release concerns.** Both come from the
+[experience review](./qualification/assistance-experience-review-2026-12-01.md).
+
+1. **Reply availability.** A suggested reply is withdrawn at the next
+   accepted final, including an unrelated one. At meeting pace it can be
+   withdrawn before it can be read.
+2. **Attention displacement.** Assistance views replace Live, so reading
+   help costs new missed speech.
+
+Neither is relaxed by the freeze. Each needs measured evidence and an owner
+decision before release.
+
 Scope: catch-up over session evidence, contextual explanations,
 response drafting the user approves before sending.
 
