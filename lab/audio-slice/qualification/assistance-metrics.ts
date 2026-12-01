@@ -7,6 +7,7 @@ export interface TranslationRecord {
   readonly caseId: string;
   readonly targetId: string;
   readonly source: string;
+  readonly context?: readonly string[];
   readonly translation?: string;
   readonly state: string;
   readonly responseMs?: number;

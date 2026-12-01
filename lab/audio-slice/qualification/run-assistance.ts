@@ -24,15 +24,22 @@ import {
   type AssistanceRubric,
   type ScenarioCase,
 } from "./assistance-corpus.js";
+import { reserveAttempt } from "./assistance-ledger.js";
 import {
   automatedFindings,
   summarize,
   type Finding,
   type TranslationRecord,
 } from "./assistance-metrics.js";
-import { invokeAssistance } from "./assistance-operation.js";
+import {
+  invokeAssistance,
+  LANGUAGE_ENVIRONMENT_OVERRIDES,
+  PINNED_LANGUAGES,
+  recordSentRequests,
+  usageTotals,
+  type SentRequest,
+} from "./assistance-operation.js";
 import { runScenario, type ScenarioRecord } from "./assistance-scenario.js";
-import { cumulativeUsage, ledgerDecision, readLedger, writeLedger } from "./ledger.js";
 import {
   createBudgetedProvider,
   estimateCostUsd,
@@ -54,8 +61,11 @@ and never leaves the machine.`;
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const RESULTS_DIR = join(here, "..", "..", "..", "evaluation", "assistance", "results");
-const LEDGER_PATH = join(here, "state", "assistance-attempts.json");
-const LEDGER_LIMITS = { maxAttempts: 2, maxCumulativeSeconds: 0, maxCumulativeCostUsd: 0.6 };
+const LEDGER_PATHS = {
+  ledger: join(here, "state", "assistance-attempts.json"),
+  lock: join(here, "state", "assistance-attempts.lock"),
+};
+const LEDGER_LIMITS = { maxAttempts: 2, maxCostUsd: 0.6 };
 const MAX_REQUESTS_CEILING = 32;
 const MAX_INPUT_BYTES_CEILING = 16_000;
 const MAX_OUTPUT_TOKENS = 1_024;
@@ -116,26 +126,30 @@ const maxInputBytes = Number(values["max-input-bytes"] ?? MAX_INPUT_BYTES_CEILIN
 const model = values.model ?? DEFAULT_TRANSLATION_MODEL;
 const rates = TRANSLATION_RATES_PER_MILLION_TOKENS[model];
 if (rates === undefined) fail(`no published rate is known for model ${model}.`);
-const ceilingInputTokens = Math.ceil(
+const estimatedInputTokens = Math.ceil(
   (maxRequests * (maxInputBytes + FRAMING_ALLOWANCE_BYTES)) / ESTIMATED_BYTES_PER_TOKEN,
 );
 const ceilingOutputTokens = maxRequests * MAX_OUTPUT_TOKENS;
-const costCeilingUsd = estimateCostUsd(model, ceilingInputTokens, ceilingOutputTokens) ?? 0;
+const estimatedCostUsd = estimateCostUsd(model, estimatedInputTokens, ceilingOutputTokens) ?? 0;
 const counts = Object.groupBy(corpus.value.cases, (entry) => entry.capability);
 const requiredScope = [
   `model=${model}`,
+  `sourceLanguage=${PINNED_LANGUAGES.sourceLanguage}`,
+  `targetLanguage=${PINNED_LANGUAGES.targetLanguage}`,
   `corpus=${corpus.sha256}`,
   `rubric=${rubric.sha256}`,
   `prompts=${prompts.sha256}`,
   `maxRequests=${maxRequests}`,
   `maxInputBytes=${maxInputBytes}`,
   `maxOutputTokens=${MAX_OUTPUT_TOKENS}`,
-  `costCeilingUsd=${costCeilingUsd.toFixed(6)}`,
+  `estimatedCostUsd=${estimatedCostUsd.toFixed(6)}`,
 ].join(";");
 
 process.stdout.write(
   `assistance qualification preflight\n` +
     `  model=${model} provider=openai reasoning=none retries=0 adapter timeout=8000 ms product deadline=3000 ms\n` +
+    `  languages: source ${PINNED_LANGUAGES.sourceLanguage}, target ${PINNED_LANGUAGES.targetLanguage} ` +
+    `(pinned; ${LANGUAGE_ENVIRONMENT_OVERRIDES.join(" and ")} must be unset)\n` +
     `  corpus sha256=${corpus.sha256} (${corpus.value.cases.length} unseen cases: ` +
     `${Object.entries(counts)
       .map(([capability, entries]) => `${capability} ${entries?.length ?? 0}`)
@@ -144,8 +158,9 @@ process.stdout.write(
     `  prompts sha256=${prompts.sha256} (${prompts.value.version})\n` +
     `  requests: ${needed} needed, ceiling ${maxRequests}; ${maxInputBytes} serialized input bytes ` +
     `per request plus ${FRAMING_ALLOWANCE_BYTES} framing; ${MAX_OUTPUT_TOKENS} output tokens per request\n` +
-    `  conservative cost ceiling: ${ceilingInputTokens} input and ${ceilingOutputTokens} output tokens ` +
-    `at USD ${rates.input}/${rates.output} per million = USD ${costCeilingUsd.toFixed(6)}\n` +
+    `  estimated cost: ${estimatedInputTokens} input tokens (assuming ${ESTIMATED_BYTES_PER_TOKEN} bytes per token) and ` +
+    `${ceilingOutputTokens} output tokens (the max-tokens limit) at USD ${rates.input}/${rates.output} per million = ` +
+    `USD ${estimatedCostUsd.toFixed(6)}; an estimate, not a guaranteed upper billing bound\n` +
     `  egress: https://api.openai.com/v1/chat/completions only, through the production adapter ` +
     `destination pin; payload is the frozen synthetic corpus text and the frozen prompts; ` +
     `no audio, no Muse, no private data; provider retention is not contractually verified\n` +
@@ -296,24 +311,28 @@ async function translateCase(
   });
 }
 
+interface Prepared {
+  readonly provider: TranslationProvider;
+  readonly sent: readonly SentRequest[];
+  readonly refusals: BudgetRefusal[];
+}
+
 interface Execution {
   readonly translations: TranslationRecord[];
   readonly scenarios: ScenarioRecord[];
   readonly refusals: BudgetRefusal[];
+  readonly sent: readonly SentRequest[];
 }
 
-async function execute(
-  env: Readonly<Record<string, string | undefined>>,
-  concurrent: boolean,
-  signal: AbortSignal,
-): Promise<Execution> {
-  const config = loadTranslationConfig(true, {}, env);
+function prepare(env: Readonly<Record<string, string | undefined>>): Prepared {
+  const config = loadTranslationConfig(true, { ...PINNED_LANGUAGES, translationModel: model }, {});
   if (config.isErr() || !config.value.enabled) fail("the translation configuration is not valid.");
   const created = createTranslationProviderFromEnv(env, model);
   if (created.isErr()) fail(`the provider is not configured: ${created.error.message}`);
+  const recorded = recordSentRequests(created.value);
   const refusals: BudgetRefusal[] = [];
   const provider = createBudgetedProvider(
-    created.value,
+    recorded.provider,
     {
       maxRequests,
       maxInputBytesPerRequest: maxInputBytes,
@@ -322,13 +341,28 @@ async function execute(
     },
     (refusal) => refusals.push(refusal),
   );
-  const { sourceLanguage, targetLanguage } = config.value;
+  return { provider, sent: recorded.sent, refusals };
+}
+
+async function execute(
+  { provider, sent, refusals }: Prepared,
+  concurrent: boolean,
+  signal: AbortSignal,
+): Promise<Execution> {
+  const { targetLanguage } = PINNED_LANGUAGES;
   const translations: TranslationRecord[] = [];
-  for (const entry of corpus.value.cases)
-    if (entry.capability === "translation")
-      translations.push(
-        ...(await translateCase(provider, entry, { sourceLanguage, targetLanguage }, signal)),
-      );
+  for (const entry of corpus.value.cases) {
+    if (entry.capability !== "translation") continue;
+    const before = sent.length;
+    const rows = await translateCase(provider, entry, PINNED_LANGUAGES, signal);
+    const requests = sent.slice(before);
+    translations.push(
+      ...rows.map((row) => {
+        const request = requests.find((item) => item.source === row.source);
+        return request?.context === undefined ? row : { ...row, context: request.context };
+      }),
+    );
+  }
   const invoke = (
     capability: Parameters<typeof invokeAssistance>[2],
     request: unknown,
@@ -349,7 +383,7 @@ async function execute(
     for (const entry of cases)
       scenarios.push(await runScenario(entry, targetLanguage, invoke, signal));
   }
-  return { translations, scenarios, refusals };
+  return { translations, scenarios, refusals, sent };
 }
 
 function report(execution: Execution, rubrics: readonly AssistanceRubric[]) {
@@ -377,6 +411,9 @@ function reviewSheet(execution: Execution, findings: readonly Finding[]): string
       `## ${row.targetId} (translation)`,
       "",
       `- Source: ${row.source}`,
+      row.context === undefined
+        ? "- Context sent: none (no request was sent)"
+        : `- Context sent with the request (${row.context.length}):${row.context.map((item) => `\n  - ${item}`).join("")}`,
       `- Output: ${row.translation ?? `none (${row.state})`}`,
     );
     lines.push(...(entry?.mustConvey ?? []).map((item) => `- Must convey: ${item}`));
@@ -437,7 +474,7 @@ if (values["dry-run"] === true) {
     const loopback = await startLoopback(profile.delayMs);
     try {
       const execution = await execute(
-        { URBUDDY_TRANSLATE_ENDPOINT: loopback.endpoint },
+        prepare({ URBUDDY_TRANSLATE_ENDPOINT: loopback.endpoint }),
         true,
         controller.signal,
       );
@@ -445,6 +482,10 @@ if (values["dry-run"] === true) {
       profiles[profile.id] = {
         delayMs: profile.delayMs,
         budgetRefusals: execution.refusals.length,
+        sentRequests: usageTotals(execution.sent, () => undefined),
+        translationsWithSentContext: execution.translations.filter(
+          (row) => row.context !== undefined,
+        ).length,
         committedTranslations: execution.translations.filter((row) => row.translation !== undefined)
           .length,
         lifecycle: {
@@ -480,54 +521,54 @@ if (values["owner-authorized"] !== true || values.authorization === undefined) {
       "operator's assertion; it cannot verify owner consent independently.",
   );
 }
+if (!/^[\w.:-]{1,128}$/u.test(values.authorization))
+  fail("the authorization reference must be 1 to 128 letters, digits, '.', ':', '_' or '-'.");
 if (values["authorization-scope"] !== requiredScope) {
   fail(
     `the authorization scope does not match.\n  expected: ${requiredScope}\n  received: ${values["authorization-scope"] ?? "none"}`,
   );
 }
-const ledger = readLedger(LEDGER_PATH);
-const decision = ledgerDecision(ledger, LEDGER_LIMITS, 0, costCeilingUsd);
-process.stdout.write(`  ledger: ${decision.detail}\n`);
-if (!decision.allowed) fail("the assistance ledger refuses another attempt.");
 const environment = loadOperationEnvironment(process.env, values["env-file"]);
 if (environment.isErr()) fail(`the environment could not be loaded: ${environment.error.message}`);
 if (environment.value["URBUDDY_TRANSLATE_ENDPOINT"] !== undefined)
   fail("URBUDDY_TRANSLATE_ENDPOINT must be unset for the authorized run.");
+for (const name of LANGUAGE_ENVIRONMENT_OVERRIDES)
+  if (environment.value[name] !== undefined)
+    fail(`${name} must be unset: the run pins ${JSON.stringify(PINNED_LANGUAGES)}.`);
+const prepared = prepare(environment.value);
+const reservation = reserveAttempt(LEDGER_PATHS, {
+  authorization: values.authorization,
+  scope: requiredScope,
+  costUsd: estimatedCostUsd,
+  limits: LEDGER_LIMITS,
+});
+if (!reservation.reserved)
+  fail(`the assistance ledger refuses this attempt: ${reservation.detail}`);
+process.stdout.write(`  ledger: reserved before any request; ${reservation.reservation.detail}\n`);
 
 const startedAt = new Date().toISOString();
-const execution = await execute(environment.value, false, controller.signal);
+const estimate = (input: number, output: number) => estimateCostUsd(model, input, output);
+let execution: Execution;
+try {
+  execution = await execute(prepared, false, controller.signal);
+} catch (error) {
+  reservation.reservation.finish("interrupted", usageTotals(prepared.sent, estimate));
+  throw error;
+}
+const usage = usageTotals(execution.sent, estimate);
+reservation.reservation.finish(controller.signal.aborted ? "interrupted" : "completed", usage);
 const { findings, summary } = report(execution, rubric.value.rubrics);
-const usage = [...execution.scenarios.map((record) => record.invocation?.usage)].reduce(
-  (total, item) => ({
-    input: total.input + (item?.inputTokens ?? 0),
-    output: total.output + (item?.outputTokens ?? 0),
-  }),
-  { input: 0, output: 0 },
-);
-const assistanceCostUsd = estimateCostUsd(model, usage.input, usage.output) ?? 0;
-writeLedger(LEDGER_PATH, {
-  attempts: [
-    ...ledger.attempts,
-    {
-      at: startedAt,
-      authorization: values.authorization,
-      transmittedSeconds: 0,
-      estimatedCostUsd: costCeilingUsd,
-      fixtureSha256: corpus.sha256,
-      trace: requiredScope,
-    },
-  ],
-});
 const out = join(RESULTS_DIR, startedAt.replaceAll(":", "-"));
 mkdirSync(out, { recursive: true });
 writeFileSync(
   join(out, "results.json"),
-  `${JSON.stringify({ startedAt, scope: requiredScope, authorization: values.authorization, summary, findings, assistanceUsage: { ...usage, estimatedCostUsd: assistanceCostUsd }, refusals: execution.refusals, translations: execution.translations, scenarios: execution.scenarios }, null, 2)}\n`,
+  `${JSON.stringify({ startedAt, scope: requiredScope, authorization: values.authorization, interrupted: controller.signal.aborted, summary, findings, usage, sentRequests: execution.sent, refusals: execution.refusals, translations: execution.translations, scenarios: execution.scenarios }, null, 2)}\n`,
 );
 writeFileSync(join(out, "review.md"), reviewSheet(execution, findings));
 process.stdout.write(
-  `${JSON.stringify(summary, null, 2)}\nassistance tokens ${usage.input}/${usage.output}, estimated USD ${assistanceCostUsd.toFixed(6)} ` +
-    `(translation usage is in the scheduler summary); ledger ${JSON.stringify(cumulativeUsage(readLedger(LEDGER_PATH)))}\n` +
-    `results: ${out}\nThe semantic verdicts in review.md are pending; this run establishes no accuracy claim until they are scored.\n`,
+  `${JSON.stringify(summary, null, 2)}\nprovider-reported usage across all ${usage.sentRequests} sent requests: ` +
+    `${usage.knownInputTokens} input and ${usage.knownOutputTokens} output tokens, ` +
+    `${usage.unknownUsageRequests} with unknown usage; estimated USD ${usage.estimatedCostUsdOfKnownUsage?.toFixed(6) ?? "unknown"} ` +
+    `for the known usage\nresults: ${out}\nThe semantic verdicts in review.md are pending; this run establishes no accuracy claim until they are scored.\n`,
 );
-process.exitCode = execution.refusals.length > 0 ? 1 : 0;
+process.exitCode = execution.refusals.length > 0 || controller.signal.aborted ? 1 : 0;
