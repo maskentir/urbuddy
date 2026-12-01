@@ -98,44 +98,70 @@ pnpm lab:assistance-qualification \
   --model gpt-6.1-terra \
   --owner-authorized \
   --authorization <assistance-owner-reference> \
-  --authorization-scope 'model=gpt-6.1-terra;corpus=75ab1b43e14c70178fd8d751f524cfeef53c8ff0ec929cb8faeb217cd2872fff;rubric=729564f0933e09023b14ae84daad62e992035906c1c9f25c2e836514e75c3ba2;prompts=65fcde350ccbb70ca6e6778bf9d3e1b7e9e75bcdcf02084b0d4396135732ff28;maxRequests=28;maxInputBytes=16000;maxOutputTokens=1024;costCeilingUsd=0.269696'
+  --authorization-scope 'model=gpt-6.1-terra;sourceLanguage=auto;targetLanguage=id;corpus=75ab1b43e14c70178fd8d751f524cfeef53c8ff0ec929cb8faeb217cd2872fff;rubric=729564f0933e09023b14ae84daad62e992035906c1c9f25c2e836514e75c3ba2;prompts=65fcde350ccbb70ca6e6778bf9d3e1b7e9e75bcdcf02084b0d4396135732ff28;maxRequests=28;maxInputBytes=16000;maxOutputTokens=1024;estimatedCostUsd=0.269696'
 ```
 
 Pass options without a `--` separator; pnpm 11 forwards it literally.
 
 The runner refuses before any provider request in each of these cases:
 
-- **Authorization.** The authorization flag or reference is missing, or the
-  scope does not match exactly. Translation and Muse authorizations are not
-  reused. The runner records the operator's assertion and cannot verify
-  owner consent.
+- **Authorization.** The authorization flag or reference is missing or
+  malformed, or the scope does not match exactly. Translation and Muse
+  authorizations are not reused. The runner records the operator's
+  assertion and cannot verify owner consent.
 - **Frozen inputs.** Any frozen file changes; its hash is part of the scope.
 - **Ceilings.** A ceiling is exceeded or below the corpus need.
 - **Endpoint.** An endpoint override is set.
+- **Languages.** `URBUDDY_TRANSLATION_SOURCE_LANGUAGE` or
+  `URBUDDY_TRANSLATION_TARGET_LANGUAGE` is set. Source `auto` and target
+  `id` are pinned in the scope. The request recorder below the budget also
+  refuses any request whose payload names another language, before it is
+  sent.
+- **Provider.** The provider cannot be configured, for example because the
+  credential is missing. This is checked before the ledger, so it consumes
+  nothing.
 - **Ledger.** `lab/audio-slice/qualification/state/assistance-attempts.json`
   (ignored by git) allows at most 2 attempts and a cumulative estimate of
-  USD 0.60.
+  USD 0.60. The attempt and its estimated cost are reserved durably before
+  the first outbound request: the runner takes an exclusive lock
+  (`assistance-attempts.lock`), checks the ledger, and writes a `reserved`
+  entry through an fsynced temporary file and a rename. It refuses:
+  - a reused authorization reference, whatever that attempt's status;
+  - a held lock, from either a concurrent run or an interrupted one;
+  - a ledger that does not match its schema. A malformed ledger is never
+    treated as empty.
+
+  On completion or cancellation the entry becomes `completed` or
+  `interrupted`, with the provider-reported usage, and the lock is
+  released. A run that dies without finishing leaves its `reserved` entry
+  and its lock. Both stay consumed. The operator removes the lock only
+  after confirming that no run is active.
 
 Results go to `evaluation/assistance/results/<timestamp>/`, which git
 ignores:
 
-- `results.json`: metrics, findings, per-case timelines, and usage;
+- `results.json`: metrics, findings, per-case timelines, and usage. Usage
+  is recorded for every sent request, translation and assistance alike,
+  including failed and invalid responses when the provider reports it. A
+  request without reported usage is counted as unknown, never as zero.
 - `review.md`: a blinded review sheet with no model name, tokens, or
-  timings.
+  timings. Each translation item lists the exact context strings that
+  request carried.
 
-## Pinned configuration, ceiling, and egress
+## Pinned configuration, cost estimate, and egress
 
-| Item                 | Value                                                                                                                                                                                                                      |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model                | `gpt-6.1-terra`: the configured default and the stronger arm of the 27 November comparison. One arm only.                                                                                                                  |
-| Generation           | Reasoning effort `none`, at most 1,024 output tokens, 0 retries, 8 s adapter timeout, JSON object response format                                                                                                          |
-| Product deadline     | 3 s assistance slot, unchanged                                                                                                                                                                                             |
-| Maximum requests     | **28**: 10 translation, 4 Catch Up, 6 Understand, 8 Respond. Enforced before the network by the budgeted provider; ceiling flag maximum 32.                                                                                |
-| Input bound          | 16,000 serialized bytes per request                                                                                                                                                                                        |
-| Conservative ceiling | 28 × (16,000 + 2,048 framing) bytes ≈ 126,336 input tokens, plus 28 × 1,024 = 28,672 output tokens, at USD 1.00 / 5.00 per million = **USD 0.269696**. This is an estimate, not a billing bound; actual usage is reported. |
-| Egress               | `https://api.openai.com/v1/chat/completions` only, through the adapter's destination pin and `redirect: "error"`                                                                                                           |
-| Data sent            | The frozen synthetic corpus text and frozen prompts. No audio, no Muse session, no private data, and no reference answer or rubric.                                                                                        |
-| Retention            | Provider retention terms are not contractually verified                                                                                                                                                                    |
+| Item             | Value                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model            | `gpt-6.1-terra`: the configured default and the stronger arm of the 27 November comparison. One arm only.                                                                                                                                                                                                                                                     |
+| Generation       | Reasoning effort `none`, at most 1,024 output tokens, 0 retries, 8 s adapter timeout, JSON object response format                                                                                                                                                                                                                                             |
+| Product deadline | 3 s assistance slot, unchanged                                                                                                                                                                                                                                                                                                                                |
+| Languages        | Source `auto`, target `id`, pinned in the scope; environment overrides are refused                                                                                                                                                                                                                                                                            |
+| Maximum requests | **28**: 10 translation, 4 Catch Up, 6 Understand, 8 Respond. Enforced before the network by the budgeted provider; ceiling flag maximum 32.                                                                                                                                                                                                                   |
+| Input bound      | 16,000 serialized bytes per request                                                                                                                                                                                                                                                                                                                           |
+| Estimated cost   | 28 × (16,000 + 2,048 framing) bytes at an assumed 4 bytes per token ≈ 126,336 input tokens, plus 28 × 1,024 = 28,672 output tokens (the max-tokens limit), at USD 1.00 / 5.00 per million = **USD 0.269696**. The bytes-per-token figure is an assumption, so this is an estimate, not a guaranteed upper billing bound. Provider-reported usage is recorded. |
+| Egress           | `https://api.openai.com/v1/chat/completions` only, through the adapter's destination pin and `redirect: "error"`                                                                                                                                                                                                                                              |
+| Data sent        | The frozen synthetic corpus text and frozen prompts. No audio, no Muse session, no private data, and no reference answer or rubric.                                                                                                                                                                                                                           |
+| Retention        | Provider retention terms are not contractually verified                                                                                                                                                                                                                                                                                                       |
 
 ## Metrics
 
@@ -213,7 +239,7 @@ What the dry run shows:
 
 - **Repository gate.** `pnpm typecheck`, `pnpm lint`, `pnpm cruise`,
   `pnpm knip`, `pnpm format`, and `pnpm test` (399 passed, 5 skipped).
-- **Lab tests.** `pnpm lab:audio-slice:test` (105 passed), after
+- **Lab tests.** `pnpm lab:audio-slice:test` (113 passed), after
   generating the synthetic lab audio as CI does. Without that audio, three
   existing tests fail on a missing file. The new tests cover:
   - frozen input loading;
@@ -221,15 +247,31 @@ What the dry run shows:
   - budget refusal before the network;
   - publication, withdrawal, and stale-before-publication through the
     production sessions;
-  - the critical-error rule.
+  - the critical-error rule;
+  - the preflight corrections (`assistance-preflight.test.ts`): reservation
+    before any request, concurrent and reused-reference refusal, malformed
+    ledgers, interrupted attempts staying consumed, usage on failed and
+    invalid responses with unknown kept apart from zero, the language pin,
+    and the per-request translation context. With each guard removed in
+    turn, the corresponding tests fail.
 - **Dry run.** Executed twice, both exit 0, each about 6.5 minutes,
   because speech is replayed at authored timing. Run 2 matched run 1:
   the same counts at every latency point, and reply-visible times within
   10 ms.
+- **Dry run after the preflight corrections.** Executed once, exit 0.
+  The lifecycle counts match the table above. Reply-visible times are
+  within 15 ms. The recorder saw all 28 sent requests. Each reported usage
+  0/0, the loopback's known zero, so none was unknown. All 10 translations
+  carried their sent context.
 - **Refusal paths.** These all print "No provider request was issued":
   - running without authorization;
-  - an incorrect authorization scope;
-  - `--max-requests 40`.
+  - an incorrect authorization scope, including the previous scope
+    without languages;
+  - `--max-requests 40`;
+  - a malformed authorization reference;
+  - `URBUDDY_TRANSLATION_TARGET_LANGUAGE` set;
+  - a missing credential. This creates no ledger, because the provider is
+    checked before the reservation.
 
 ## Not established
 
