@@ -30,6 +30,11 @@ import type { AuthoredFinal, ScenarioCase } from "./assistance-corpus.js";
 import type { AssistanceCapability, Invocation } from "./assistance-operation.js";
 
 export const READING_WORDS_PER_SECOND = 4;
+/**
+ * [correctness] Observation ends this long after the later of the last
+ * authored final and the slot settling, so an answer that arrives after the
+ * speech ends is still observed instead of being cut off.
+ */
 const SCENARIO_TAIL_MS = 1_000;
 
 type AssistanceView = CatchUpView | UnderstandView | RespondView;
@@ -166,12 +171,19 @@ function score(
  * cooperative cancellation, while the measured call settles on the adapter's
  * own timeout. Accuracy is scored on the answer against the evidence frozen at
  * request time; the product lifecycle is reported separately.
+ *
+ * [correctness] `timeScale` replays the case faster or slower in wall time
+ * and reports every time in case time. The production slot's deadline is a
+ * fixed wall-clock 3 s, and the sessions' freshness rules depend only on the
+ * order of deadline, model result, and finals, so a scale of 3000 / D
+ * evaluates a deadline of D ms without changing production code.
  */
 export async function runScenario(
   entry: ScenarioCase,
   targetLanguage: string,
   invoke: Invoke,
   runSignal: AbortSignal,
+  timeScale = 1,
 ): Promise<ScenarioRecord> {
   const history = new CaptionHistory(false);
   let sequence = 0;
@@ -198,7 +210,7 @@ export async function runScenario(
   if (anchor === undefined) throw new Error(`${entry.id}: anchor ${anchorId} is not final`);
 
   const started = performance.now();
-  const at = (): number => Math.round(performance.now() - started);
+  const at = (): number => Math.round((performance.now() - started) / timeScale);
   const timeline: { atMs: number; event: string }[] = [];
   const session = new AbortController();
   const slot = createAssistanceSlot(session.signal);
@@ -230,7 +242,10 @@ export async function runScenario(
   let finalsDuringInference = 0;
   let withdrawnAtMs: number | undefined;
   const retain = retainer(entry.capability);
+  const settled = Promise.withResolvers<void>();
+  runSignal.addEventListener("abort", () => settled.resolve(), { once: true });
   const publish = (next: AssistanceView): void => {
+    settled.resolve();
     publishedAtMs = at();
     view = next;
     if (next.status === "ready") ready = next;
@@ -264,7 +279,7 @@ export async function runScenario(
   if (initial.status !== "pending") publish(initial);
 
   for (const row of entry.following) {
-    const wait = row.atMs - entry.requestAtMs - at();
+    const wait = (row.atMs - entry.requestAtMs - at()) * timeScale;
     if (wait > 0) await delay(wait, undefined, { signal: runSignal });
     admit(row);
     timeline.push({ atMs: at(), event: `final ${row.id}` });
@@ -278,7 +293,8 @@ export async function runScenario(
       view = kept;
     }
   }
-  await delay(SCENARIO_TAIL_MS, undefined, { signal: runSignal });
+  await settled.promise;
+  await delay(SCENARIO_TAIL_MS * timeScale, undefined, { signal: runSignal });
   const endedAtMs = at();
   const invocation = await measured;
   session.abort();

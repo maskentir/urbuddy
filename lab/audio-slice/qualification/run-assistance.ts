@@ -493,9 +493,8 @@ if (values["dry-run"] === true) {
           productTimeouts: summary.productTimeouts,
           staleBeforePublication: summary.staleBeforePublication,
           replyWithdrawal: summary.replyWithdrawal,
-          replyVisibleMs: summary.replyVisibleMs,
-          newerSpeechAtPublication: summary.newerSpeechAtPublication,
-          visibleMs: summary.usefulReadingWindow.visibleMs,
+          newerSpeechAtAnswerPublication: summary.newerSpeechAtAnswerPublication,
+          byCapability: summary.lifecycleByCapability,
         },
         validationRejected: execution.scenarios
           .filter((record) => record.invocation?.status === "completed" && !record.answer.accepted)

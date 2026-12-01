@@ -121,6 +121,56 @@ export function automatedFindings(
   return findings;
 }
 
+const timedOut = (record: ScenarioRecord) =>
+  /timed out|Waktu permintaan habis/.test(record.product.reason ?? "");
+
+/**
+ * [correctness] Only a `ready` view is an answer shown to the user. A timeout
+ * or failure notice is a publication of the slot outcome, not of an answer,
+ * and a Respond result rejected as stale was never shown.
+ */
+const answerShown = (record: ScenarioRecord) => record.product.status === "ready";
+const answerReachedPublication = (record: ScenarioRecord) =>
+  answerShown(record) || record.product.status === "stale";
+
+export function lifecycle(records: readonly ScenarioRecord[]) {
+  const shown = records.filter(answerShown);
+  const replies = shown.filter((record) => record.answer.outcome !== "needs-user-input");
+  const readable = (record: ScenarioRecord) =>
+    (record.product.visibleMs ?? 0) >= (record.product.readingNeededMs ?? 0);
+  return {
+    validatedAnswerShown: rate(shown.length, records.length),
+    timeout: rate(records.filter(timedOut).length, records.length),
+    staleBeforePublication: rate(
+      records.filter((record) => record.product.status === "stale").length,
+      records.filter(answerReachedPublication).length,
+    ),
+    replyWithdrawal: rate(
+      replies.filter((record) => record.product.withdrawnAtMs !== undefined).length,
+      replies.length,
+    ),
+    newerSpeechAtAnswerPublication: rate(
+      shown.filter((record) => record.product.newerAtPublication).length,
+      shown.length,
+    ),
+    readingWindow: {
+      visibleMs: distribution(shown.flatMap((record) => record.product.visibleMs ?? [])),
+      readingNeededMs: distribution(
+        shown.flatMap((record) => record.product.readingNeededMs ?? []),
+      ),
+      readable: rate(shown.filter(readable).length, shown.length),
+      withdrawnBeforeRead: rate(
+        shown.filter((record) => !record.product.visibleCensored && !readable(record)).length,
+        shown.length,
+      ),
+      observationEndedBeforeRead: rate(
+        shown.filter((record) => record.product.visibleCensored && !readable(record)).length,
+        shown.length,
+      ),
+    },
+  };
+}
+
 export function summarize(
   scenarios: readonly ScenarioRecord[],
   translations: readonly TranslationRecord[],
@@ -135,15 +185,7 @@ export function summarize(
       ),
     );
   const respond = of("respond");
-  const timedOut = (record: ScenarioRecord) =>
-    /timed out|Waktu permintaan habis/.test(record.product.reason ?? "");
-  const completedInTime = respond.filter(
-    (record) => record.product.publishedAtMs !== undefined && !timedOut(record),
-  );
-  const replies = respond.filter(
-    (record) => record.product.status === "ready" && record.answer.outcome !== "needs-user-input",
-  );
-  const published = scenarios.filter((record) => record.product.visibleMs !== undefined);
+  const overall = lifecycle(scenarios);
   const abstained = (record: ScenarioRecord) =>
     !record.answer.accepted ||
     record.answer.outcome === "needs-user-input" ||
@@ -152,7 +194,7 @@ export function summarize(
       record.answer.claims.every((claim) => claim.label === "unknown"));
   return {
     latencyMs: {
-      translation: latencyDistribution(
+      translation: distribution(
         translations.flatMap((row) => (row.responseMs === undefined ? [] : [row.responseMs])),
       ),
       "catch-up": latency(of("catch-up")),
@@ -167,33 +209,15 @@ export function summarize(
         ],
       ),
     ),
-    productTimeouts: rate(scenarios.filter(timedOut).length, scenarios.length),
-    staleBeforePublication: rate(
-      completedInTime.filter((record) => record.product.status === "stale").length,
-      completedInTime.length,
-    ),
-    replyWithdrawal: rate(
-      replies.filter((record) => record.product.withdrawnAtMs !== undefined).length,
-      replies.length,
-    ),
-    replyVisibleMs: distribution(replies.flatMap((record) => record.product.visibleMs ?? [])),
-    newerSpeechAtPublication: rate(
-      scenarios.filter((record) => record.product.newerAtPublication).length,
-      scenarios.filter((record) => record.product.publishedAtMs !== undefined).length,
-    ),
-    usefulReadingWindow: {
-      visibleMs: distribution(published.flatMap((record) => record.product.visibleMs ?? [])),
-      readingNeededMs: distribution(
-        published.flatMap((record) => record.product.readingNeededMs ?? []),
-      ),
-      withdrawnBeforeRead: rate(
-        published.filter(
-          (record) =>
-            !record.product.visibleCensored &&
-            (record.product.visibleMs ?? 0) < (record.product.readingNeededMs ?? 0),
-        ).length,
-        published.length,
-      ),
+    productTimeouts: overall.timeout,
+    staleBeforePublication: lifecycle(respond).staleBeforePublication,
+    replyWithdrawal: lifecycle(respond).replyWithdrawal,
+    newerSpeechAtAnswerPublication: overall.newerSpeechAtAnswerPublication,
+    usefulReadingWindow: overall.readingWindow,
+    lifecycleByCapability: {
+      "catch-up": lifecycle(of("catch-up")),
+      understand: lifecycle(of("understand")),
+      respond: lifecycle(respond),
     },
     abstention: Object.fromEntries(
       (["catch-up", "understand", "respond"] as const).map((capability) => [

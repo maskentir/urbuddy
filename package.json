@@ -40,6 +40,7 @@
     "lab:comprehension": "vitest run --config lab/audio-slice/vitest.config.ts",
     "lab:comprehension:offline": "node lab/audio-slice/qualification/loopback-comprehension.mjs",
     "lab:assistance-qualification": "tsx --tsconfig lab/audio-slice/tsconfig.json lab/audio-slice/qualification/run-assistance.ts",
+    "lab:assistance-reanalysis": "tsx --tsconfig lab/audio-slice/tsconfig.json lab/audio-slice/qualification/reanalyze-assistance.ts",
     "lab:comprehension:translate": "tsx --tsconfig lab/audio-slice/tsconfig.json lab/audio-slice/qualification/run-translation.ts"
   },
   "dependencies": {

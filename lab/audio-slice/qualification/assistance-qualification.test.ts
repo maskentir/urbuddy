@@ -6,7 +6,7 @@ import { boundTranslationProvider } from "../../../src/modules/language/budget.j
 import type { TranslationProvider } from "../../../src/modules/language/translation.js";
 
 import { loadAssistanceInputs, requestCount, type ScenarioCase } from "./assistance-corpus.js";
-import { automatedFindings, nearestRank, summarize } from "./assistance-metrics.js";
+import { automatedFindings, lifecycle, nearestRank, summarize } from "./assistance-metrics.js";
 import { invokeAssistance, type Invocation } from "./assistance-operation.js";
 import { runScenario } from "./assistance-scenario.js";
 
@@ -187,5 +187,70 @@ describe("assistance metrics", () => {
     const summary = summarize([record], [], findings);
     expect(summary.replyWithdrawal).toEqual({ count: 1, total: 1, rate: 1 });
     expect(summary.automatedCriticalSemanticErrors).toBe(1);
+  });
+});
+
+describe("deadline reanalysis", () => {
+  const following = (afterRequestMs: number): ScenarioCase => ({
+    ...respondCase,
+    following: [
+      {
+        id: "q-c",
+        text: "Actually staging failed this morning.",
+        atMs: respondCase.requestAtMs + afterRequestMs,
+      },
+    ],
+  });
+  const answerAfter =
+    (caseMs: number, timeScale: number) => async (_capability: unknown, request: unknown) => {
+      await new Promise((resolve) => setTimeout(resolve, caseMs * timeScale));
+      return groundedReply(request);
+    };
+
+  it("evaluates a longer deadline through the production slot and never counts a timeout notice as an answer", async () => {
+    const signal = new AbortController().signal;
+    const [atThree, atFive] = await Promise.all([
+      runScenario(following(4_500), "id", answerAfter(4_000, 1), signal),
+      runScenario(following(4_500), "id", answerAfter(4_000, 0.6), signal, 0.6),
+    ]);
+    expect(atThree.product).toMatchObject({
+      status: "unavailable",
+      reason: "Waktu permintaan habis",
+    });
+    expect(lifecycle([atThree])).toMatchObject({
+      validatedAnswerShown: { count: 0, total: 1 },
+      timeout: { count: 1, total: 1 },
+      newerSpeechAtAnswerPublication: { count: 0, total: 0 },
+    });
+    expect(atFive.product.status).toBe("ready");
+    expect(atFive.product.publishedAtMs).toBeGreaterThanOrEqual(3_900);
+    expect(atFive.product.publishedAtMs).toBeLessThan(4_400);
+    expect(atFive.product.withdrawnAtMs).toBeGreaterThanOrEqual(4_400);
+    expect(lifecycle([atFive])).toMatchObject({
+      validatedAnswerShown: { count: 1, total: 1 },
+      timeout: { count: 0, total: 1 },
+      replyWithdrawal: { count: 1, total: 1 },
+    });
+  }, 15_000);
+
+  it("keeps observing until the slot settles when the answer arrives after the last final", async () => {
+    const record = await runScenario(
+      following(1_000),
+      "id",
+      answerAfter(4_000, 0.6),
+      new AbortController().signal,
+      0.6,
+    );
+    expect(record.product).toMatchObject({ status: "stale", finalsDuringInference: 1 });
+    expect(record.product.publishedAtMs).toBeGreaterThanOrEqual(3_900);
+  }, 15_000);
+
+  it("reports translation latency without the assistance deadline", () => {
+    const summary = summarize(
+      [],
+      [{ caseId: "t", targetId: "t-1", source: "Hi.", state: "committed", responseMs: 3_500 }],
+      [],
+    );
+    expect(summary.latencyMs.translation).toEqual({ n: 1, median: 3_500, p95: 3_500, max: 3_500 });
   });
 });
