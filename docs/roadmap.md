@@ -171,9 +171,18 @@ no further speculative UX polishing or architecture change before model
 and human qualification.
 
 The surface has no model-backed operation in production; every result
-comes from authored fixtures. A bounded model qualification is prepared and
-awaits owner authorization. See the
-[assistance qualification](./qualification/assistance-qualification-2026-12-01.md).
+comes from authored fixtures.
+
+The single authorized
+[assistance qualification](./qualification/assistance-qualification-2026-12-01.md)
+attempt ran on 2026-12-01:
+
+- **Product lifecycle failed.** At real latency all 18 assistance
+  requests exceeded the 3 s deadline, so no answer was shown.
+- **Semantic qualification is pending** bilingual human review.
+- **Deadline counterfactual.** A longer deadline would turn Respond
+  timeouts mostly into stale results. For Understand and Catch Up it would
+  make answers available, but their usefulness is unestablished.
 
 **Unresolved release concerns.** Both come from the
 [experience review](./qualification/assistance-experience-review-2026-12-01.md).

@@ -1,10 +1,15 @@
-# Assistance qualification: prepared, awaiting authorization
+# Assistance qualification: attempt 1 executed, lifecycle failed
 
-Date: 2026-12-01. Baseline: master `5f755105e8681683f7115713db34555e2795918e`.
+Date: 2026-12-01. Baseline: master `5f755105e8681683f7115713db34555e2795918e`,
+rebased onto `48a129f` (cross-spawn advisory fix, #25).
 The experimental assistance surface is frozen. This record prepares one
 bounded model qualification for committed contextual translation, Catch Up,
-Understand, and Respond. **No paid request has been made.** Execution needs
-explicit owner authorization.
+Understand, and Respond, and records its single authorized attempt.
+
+- **Product lifecycle qualification:** FAILED. See
+  [Attempt 1](#attempt-1-2026-12-01).
+- **Semantic qualification:** PENDING bilingual human review.
+- **No second paid attempt is authorized.**
 
 ## What exists and what was added
 
@@ -169,21 +174,30 @@ Model accuracy and product lifecycle are measured separately in the same
 run.
 
 - **Actual inference latency.** Median, nearest-rank p95, and maximum per
-  capability, plus the count over the 3 s product deadline. The model call
+  capability. Assistance latencies also count those over the 3 s
+  assistance deadline. Translation has no such deadline and is not
+  compared with it. The model call
   is decoupled from the slot deadline: the slot sees a cooperative
   cancellation at 3 s, while the call settles on the adapter's 8 s timeout.
   A request the product would have abandoned is therefore still measured
   and billed.
 - **Product timeouts.** Requests that reach the 3 s deadline.
+- **Validated answer shown.** Only a `ready` view counts as an answer
+  shown to the user. A timeout or failure notice is not an answer
+  publication, and neither is a Respond result rejected as stale.
 - **Stale before publication.** Respond results rejected as stale at
-  publication, out of results that completed in time.
-- **Reply withdrawal rate.** Published grounded or clarification replies
-  withdrawn by later speech, out of those published.
-- **Useful reading window.** Each published view's visible time, until
-  withdrawal or scenario end, against the estimated reading time at 240
-  words per minute. That reading speed is an assumption, not a human
-  measurement.
-- **Newer speech at publication.** For all three capabilities.
+  publication, out of answers that reached publication in time.
+- **Reply withdrawal rate.** Shown grounded or clarification replies
+  withdrawn by later speech, out of those shown.
+- **Useful reading window.** Each shown answer's visible time against the
+  estimated reading time at 240 words per minute. That reading speed is an
+  assumption, not a human measurement. Each shown answer is classified as:
+  - readable: visible at least as long as its reading time;
+  - withdrawn before it could be read;
+  - observation ended first: the case's authored speech ran out first, so
+    readability is censored.
+- **Newer speech at answer publication.** Out of shown answers, for all
+  three capabilities.
 - **Abstention rate.** Validation rejection, needs user input, or
   Unknown-only explanations, compared with each rubric's expected outcome.
 - **Critical semantic errors:**
@@ -235,6 +249,189 @@ What the dry run shows:
 - **Limits.** These are lifecycle results on authored timing. They are not
   accuracy results and not human usability results.
 
+## Attempt 1 (2026-12-01)
+
+The owner authorized one attempt (`owner-2026-12-01-assistance-v1`) at
+`ee00fef` with the approved scope. The run went from 11:51:56 to
+11:56:28 UTC and exited 0.
+
+- **Ledger.** The attempt was reserved before the first request, then
+  marked `completed`.
+- **Scope.** All 28 requests were sent once, with no retries, no budget
+  refusals, and no scope change.
+- **Operator deviation.** `--env-file .env` was not used. That file sets
+  both language variables, and the runner refuses whenever either is set,
+  even to the pinned values. Only the credential was passed, through the
+  process environment. The runner and everything transmitted were
+  unchanged.
+
+### Evidence custody
+
+The evidence was copied to
+`~/Documents/Urbuddy/qualification/assistance/attempt-1-2026-12-01/`, and
+`shasum -c SHA256SUMS` passes for both copies. The original stays in the
+git-ignored `evaluation/assistance/results/2026-12-01T11-51-56.196Z/` of
+the PR worktree. The authoritative ledger stays at
+`lab/audio-slice/qualification/state/assistance-attempts.json`, and its
+sha256 equals the snapshot's.
+
+| File                   | sha256      |
+| ---------------------- | ----------- |
+| `results.json`         | `ae71b9da…` |
+| `review.md`            | `eaeef635…` |
+| `run.log`              | `bdacf2f8…` |
+| `ledger-snapshot.json` | `8dbf68b8…` |
+
+Derived outputs are in `derived/` with their own `SHA256SUMS`. They come
+from `pnpm lab:assistance-reanalysis --results <attempt> --out <attempt>/derived`,
+which only reads the attempt and checks its checksums first.
+
+### Usage
+
+- **Sent:** 28 requests.
+- **Provider-reported:** 14,418 input and 3,609 output tokens across 27
+  requests, about **USD 0.032463**.
+- **Unknown:** 1 request. Catch Up `cu-003` hit the adapter's 8 s timeout,
+  and no usage was reported. Whether it was billed is unknown, and it is
+  not counted as zero.
+
+### Latency and lifecycle
+
+These are the corrected metrics. The original `results.json` is unchanged.
+
+| Capability  | Answered | Median | p95 / max | Over 3 s |
+| ----------- | -------: | -----: | --------: | -------: |
+| Translation |    10/10 |  2.9 s |     3.9 s |      n/a |
+| Catch Up    |      3/4 |  6.0 s |     7.8 s |      3/3 |
+| Understand  |      6/6 |  5.6 s |     7.2 s |      6/6 |
+| Respond     |      8/8 |  4.2 s |     5.0 s |      8/8 |
+
+- **Translation.** All 10 translations committed, each with its sent
+  context recorded.
+- **Assistance.** 17 of 18 answers passed the production readers; 0 were
+  envelope-invalid.
+- **Product.** All 18 assistance requests timed out at 3 s, so **no
+  validated answer was shown**. Stale-before-publication, reply
+  withdrawal, newer speech at answer publication, and the reading window
+  are therefore 0 of 0.
+
+### Metric defects corrected
+
+1. **Timeout notices counted as publications.** The original
+   "newer speech at publication" reported 2/18. It counted timeout notices
+   as publications. Corrected, it is 0 of 0 answers shown.
+2. **Translation compared with the assistance deadline.** The original
+   summary reported 5/10 translations "over the product deadline". That
+   deadline applies only to assistance, so translation latency is now a
+   plain distribution.
+3. **Observation cut short.** Found during reanalysis. A case's
+   observation ended 1 s after its last authored final, even if the slot
+   was still waiting. At longer deadlines, an answer arriving after the
+   speech ended was therefore missed. Understand `un-005` at 8 s was
+   affected. Observation now continues until the slot settles. This does
+   not change attempt 1, where every slot had settled by 3 s.
+
+Regression tests cover each correction. Each test fails with its
+correction removed.
+
+### Semantic findings (automated, not verdicts)
+
+- **Automated findings:** 0 critical and 4 failures:
+  - `cu-003`: no answer (provider timeout).
+  - `re-004`: needs user input, where the rubric expects clarification.
+  - `re-005`: clarification, where the rubric expects a grounded
+    correction of a false premise.
+  - `re-007`: needs user input, where the rubric expects grounded.
+- **Respond abstention:** 5/8. The rubric expects user input for 3 of
+  them.
+- **Pending.** Semantic verdicts are **pending** bilingual human review.
+  The blinded packet is `derived/review-packet/`:
+  - `README.md`, from
+    [`review-instructions.md`](../../evaluation/assistance/v1/review-instructions.md);
+  - `review-sheet.md`, which is `review.md` without its automated
+    findings;
+  - `verdicts.csv`, 28 items.
+
+  The rubrics are unchanged.
+
+### Offline deadline counterfactual
+
+**Method.**
+
+- **Replay.** The recorded model outputs are replayed at their recorded
+  latencies, against the authored speech timelines.
+- **Production code.** The run goes through the unchanged production
+  sessions, slot, readers, and retention rules.
+- **Deadlines.** A deadline of D is evaluated by replaying each case at
+  3000 / D of real time. The production slot's 3 s wall-clock deadline then
+  falls at D in case time. The sessions' freshness rules depend only on the
+  order of the deadline, the model result, and the finals, so this ordering
+  is exact.
+- **Repeatability.** Each deadline ran twice, and the repetitions agreed.
+  Every replayed answer matched its recorded validated answer.
+- **Censored case.** `cu-003` is replayed as its observed failure at
+  8.0 s. Its true latency is censored, and it is never counted as an
+  answer.
+
+| Deadline | Capability | Answer shown | Timeout | Stale before publication | Reply withdrawn | Readable / withdrawn first / observation ended |
+| -------- | ---------- | -----------: | ------: | -----------------------: | --------------: | ---------------------------------------------: |
+| 3 s      | Catch Up   |          0/4 |     4/4 |                        — |               — |                                              — |
+| 3 s      | Understand |          0/6 |     6/6 |                        — |               — |                                              — |
+| 3 s      | Respond    |          0/8 |     8/8 |                        — |               — |                                              — |
+| 5 s      | Catch Up   |          0/4 |     4/4 |                        — |               — |                                              — |
+| 5 s      | Understand |          1/6 |     5/6 |                      0/1 |               — |                                      0 / 0 / 1 |
+| 5 s      | Respond    |          3/8 |     0/8 |                  **5/8** |         **1/1** |                                      0 / 3 / 0 |
+| 8 s      | Catch Up   |          3/4 |     1/4 |                      0/3 |               — |                                      1 / 0 / 2 |
+| 8 s      | Understand |          6/6 |     0/6 |                      0/6 |               — |                                      0 / 0 / 6 |
+| 8 s      | Respond    |          3/8 |     0/8 |                  **5/8** |         **1/1** |                                      0 / 3 / 0 |
+
+**Respond.**
+
+- **A longer deadline converts timeouts into stale results.** At 5 s and
+  8 s, 5 of 8 results arrive after newer speech and are rejected as stale.
+- **What is shown cannot be read.** Three answers are shown: two
+  needs-user-input views and one grounded reply (`re-006`). All three are
+  withdrawn before they can be read. The reply was visible for 0.4 s
+  against 8.3 s of reading.
+- **Conclusion.** Respond's binding limit is freshness against speech
+  pace, not the deadline.
+
+**Understand and Catch Up.**
+
+- **An 8 s deadline makes answers available.** Understand 6/6 and
+  Catch Up 3/4. The retention rules do not withdraw them.
+- **Most arrive after newer speech:** 5 of 6 Understand and 3 of 3 Catch
+  Up.
+- **Readability is mostly unmeasured.** All 6 Understand and 2 of 3 Catch
+  Up observations ended before the estimated reading time of 7.0–18.0 s.
+  Readability beyond each case's authored speech is unmeasured, and that
+  reading time would be spent away from Live.
+
+**Limits.**
+
+- One attempt and small samples (4, 6, and 8 cases).
+- Authored speech timing.
+- An assumed reading speed.
+- No human usability evidence.
+
+**Recommendation.**
+
+- **Keep the 3 s deadline.**
+- **Respond.** No deadline in this range makes Respond useful. A longer
+  deadline mainly turns timeouts into stale results, and it is not
+  justified. The underlying decision is reply availability against
+  freshness, which stays an owner decision with the unresolved release
+  concerns.
+- **Understand and Catch Up.**
+  - **Finding.** A deadline near 8 s would turn timeouts into available
+    answers. Whether those answers are useful depends on two things this
+    evidence lacks: the semantic verdicts, and human evidence on reading
+    away from Live.
+  - **Decide after:** complete the bilingual review first.
+  - **If the verdicts hold,** treat a longer deadline or a faster
+    inference path as a separate product decision, with its own
+    qualification.
+
 ## Verification executed
 
 - **Repository gate.** `pnpm typecheck`, `pnpm lint`, `pnpm cruise`,
@@ -275,7 +472,8 @@ What the dry run shows:
 
 ## Not established
 
-- **Accuracy.** No model accuracy for any capability.
+- **Accuracy.** No model accuracy for any capability until the bilingual
+  verdicts are recorded.
 - **Human usability.** No human usability evidence. Reply availability and
   attention displacement stay open release concerns.
 - **Human review.** No human bilingual adjudication. The rubrics are
