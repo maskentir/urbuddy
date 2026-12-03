@@ -610,3 +610,52 @@ it("finishes live input and translates the final turn before opening completed r
     await outcome;
   }
 });
+
+it.each([
+  { input: "live", file: undefined, retained: 600, expired: 3 },
+  { input: "WAV", file: "fixture.wav", retained: 120, expired: 483 },
+])(
+  "bounds interactive $input caption retention separately",
+  async ({ file, retained, expired }) => {
+    const snapshots: CaptionSnapshot[] = [];
+    const events = Array.from({ length: 603 }, (_, index): SpeechProviderEvent => ({
+      type: "completed",
+      turnRef: String(index),
+      text: `Caption ${index + 1}`,
+    }));
+    const port = createTranscribePort({
+      clock: { now: () => 0, isoNow: () => "" },
+      loopbackEndpoint: false,
+      translationLoopbackEndpoint: false,
+      spawnCapture: () => ok(wavSource()),
+      openWav: async () => ok(wavSource()),
+      createProvider: () => ok(fakeSpeech(events)),
+      openTerminal: (_initial, quit) => ({
+        update: (snapshot) => {
+          if (snapshot.status !== "completed") return;
+          snapshots.push(snapshot);
+          quit();
+        },
+        close: async () => {},
+      }),
+    });
+    const result = await port({
+      ...(file === undefined ? {} : { file }),
+      mode: "endpointing",
+      keywords: [],
+      json: false,
+      translate: false,
+      interactive: true,
+      signal: new AbortController().signal,
+      output: { out: () => {}, errLine: () => {} },
+    });
+    expect(result).toMatchObject({ value: { finals: 603 } });
+    expect(snapshots).toHaveLength(1);
+    const snapshot = snapshots[0];
+    expect(snapshot?.dropped).toBe(expired);
+    expect(snapshot?.highestEvictedFinalSequence).toBe(expired - 1);
+    expect(snapshot?.rows).toHaveLength(retained);
+    expect(snapshot?.rows[0]?.text).toBe(`Caption ${expired + 1}`);
+    expect(snapshot?.rows.at(-1)?.text).toBe("Caption 603");
+  },
+);

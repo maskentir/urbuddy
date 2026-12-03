@@ -225,6 +225,44 @@ describe("production terminal surface", () => {
     }
   });
 
+  test("routes Home and End only from live capture History", async () => {
+    const viewport = { columns: 48, rows: 8 };
+    const snapshot = makeSnapshot([row("one", "Opening", { state: "unavailable" })]);
+    const actions = vi.fn();
+    const ui = renderInteractive(
+      createTerminalFrame(makeState(snapshot, { liveCapture: true }), viewport, actions),
+    );
+    try {
+      ui.stdin.write("\u001b[H\u001b[Fh");
+      await vi.waitFor(() => expect(actions.mock.calls).toEqual([["history"]]));
+      ui.rerender(
+        createTerminalFrame(
+          makeState(snapshot, { liveCapture: true, selectedId: "one" }),
+          viewport,
+          actions,
+        ),
+      );
+      ui.stdin.write("\u001b[H\u001b[F");
+      await vi.waitFor(() =>
+        expect(actions.mock.calls).toEqual([["history"], ["first-caption"], ["last-caption"]]),
+      );
+      ui.rerender(
+        createTerminalFrame(makeState(snapshot, { selectedId: "one" }), viewport, actions),
+      );
+      ui.stdin.write("\u001b[H\u001b[Fh");
+      await vi.waitFor(() =>
+        expect(actions.mock.calls).toEqual([
+          ["history"],
+          ["first-caption"],
+          ["last-caption"],
+          ["history"],
+        ]),
+      );
+    } finally {
+      ui.unmount();
+    }
+  });
+
   test("uses a real smaller viewport with exit controls", () => {
     const view = render(makeState(makeSnapshot([])), { columns: 24, rows: 3, lines: [] });
     expect(view.lines.join(" ")).toMatch(/terminal too small.*q/i);
