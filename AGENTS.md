@@ -175,9 +175,12 @@ Do not remove essential information solely to satisfy a cosmetic rule.
 - Inspect the complete staged diff before committing.
 - Do not stage unrelated files.
 - Do not push directly to protected branches.
-- Submit implementation changes through draft pull requests.
+- Open a draft pull request once the implementation and initial checks are ready.
+- Review the draft, resolve review findings, and merge through GitHub once the reviewed head passes all checks and the owner has authorized merge.
 - Complete the canonical pull request template accurately.
 - Provide meaningful implementation maps, engineering decisions, test evidence, and reviewer guidance.
+- Exercise the affected workflow manually and record the steps and observed results in the pull request.
+- For visible changes, attach before-and-after screenshots captured during testing. Use comparable states and avoid exposing private data.
 - Explicitly disclose known limitations and unverified guarantees.
 - Do not self-approve, dismiss review findings, or merge without authorization.
 - Treat approval as applying to the reviewed commit SHA.
