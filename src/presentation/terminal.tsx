@@ -41,9 +41,11 @@ export function openTerminal(
   catchUp?: CatchUpSession,
   understand?: UnderstandSession,
   respond?: RespondSession,
+  finish?: () => void,
 ): TerminalHandle {
   let state: TerminalState = {
     ...initial,
+    ...(finish === undefined ? {} : { canFinish: true }),
     ...(respond === undefined ? {} : { respond: { view: undefined, citation: undefined } }),
     ...(catchUp === undefined
       ? {}
@@ -299,6 +301,7 @@ export function openTerminal(
       return;
     if (action === "stop") stop();
     if (action === "cancel") cancel();
+    if (action === "finish") finish?.();
     if (action === "live")
       state = { ...state, history: false, selectedId: undefined, expired: false };
     if (action === "original") state = { ...state, original: !state.original };
