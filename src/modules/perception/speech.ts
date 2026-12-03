@@ -284,6 +284,7 @@ export interface TranscriptionInput {
   readonly onFormat?: (format: { sampleRate: number; channels: number }) => Promise<void>;
 }
 
+export const MAX_TRANSCRIPTION_DURATION_SECONDS = 45 * 60;
 const OUTPUT_TIMEOUT_MS = 5_000;
 
 async function awaitOutput<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -330,10 +331,17 @@ export async function runTranscription(
 ): Promise<Result<TranscriptionSummary, AppError>> {
   if (
     input.durationMs !== undefined &&
-    (!Number.isInteger(input.durationMs) || input.durationMs < 1_000 || input.durationMs > 300_000)
+    (!Number.isInteger(input.durationMs) ||
+      input.durationMs < 1_000 ||
+      input.durationMs > MAX_TRANSCRIPTION_DURATION_SECONDS * 1_000)
   ) {
     await input.source.dispose().catch(() => undefined);
-    return err(appError("VALIDATION_FAILED", "transcription duration must be 1 to 300 seconds"));
+    return err(
+      appError(
+        "VALIDATION_FAILED",
+        `transcription duration must be 1 to ${MAX_TRANSCRIPTION_DURATION_SECONDS} seconds`,
+      ),
+    );
   }
   if (input.signal.aborted) {
     await input.source.dispose().catch(() => undefined);

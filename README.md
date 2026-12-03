@@ -16,10 +16,9 @@ Working conventions live in [AGENTS.md](./AGENTS.md).
 Application Foundation and Core Runtime are merged. Speech Perception
 completed its initial implementation gate, including an owner-authorized
 Muse run series. Production latency, rotation, endurance, and recognition
-accuracy remain open. The Live Language Engine experimental implementation
-was accepted for opt-in translation of finalized utterances and awaits
-final merge review. Neither Luna nor Terra met the frozen semantic
-criteria. Human bilingual review, sustained committed throughput,
+accuracy remain open. The Live Language Engine includes opt-in experimental
+translation of finalized utterances. Neither Luna nor Terra met the frozen
+semantic criteria. Human bilingual review, sustained committed throughput,
 end-to-end latency, and useful provisional translation remain open.
 See the [roadmap](./docs/roadmap.md) and [translation evaluation guide](./evaluation/language/README.md).
 
@@ -205,8 +204,22 @@ and the [authored evaluation corpus](evaluation/language/README.md) for model an
 
 ### Experimental terminal captions
 
-After a build, open the terminal surface on a local WAV in an interactive
-terminal:
+On macOS, build the audio helper and the CLI before opening bilingual
+captions for a live meeting:
+
+```sh
+pnpm native:build
+pnpm build
+node dist/bootstrap/main.js --env-file .env transcribe --duration 1800 --allow-egress --allow-child --translate --interactive
+```
+
+`--duration 1800` requests 30 minutes. Run
+`node dist/bootstrap/main.js transcribe --help` for the supported range.
+When omitted, the live duration defaults to 30 seconds. Press Q to stop
+capture early. Live mode sends system audio to Muse and finalized text
+with recent context to the configured translation provider.
+
+To use a WAV instead of live capture:
 
 ```sh
 node dist/bootstrap/main.js --env-file .env --allow-egress transcribe --file sample.wav --translate --interactive

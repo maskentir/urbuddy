@@ -15,7 +15,7 @@ import {
 } from "@modules/perception/speech";
 import { createTranscribePort } from "@presentation/transcribe";
 import { err, ok, type Result } from "neverthrow";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 
 export interface ScriptConnection {
@@ -1496,6 +1496,56 @@ describe("transcription continuity and cleanup", () => {
     }
     await server.closed;
     expect(server.connections).toBe(1);
+  });
+
+  it("keeps accepting audio beyond five minutes and drains at the 45-minute deadline", async () => {
+    vi.useFakeTimers();
+    const lateAudio = Promise.withResolvers<void>();
+    const sourceStopped = Promise.withResolvers<void>();
+    const source: CaptureSource = {
+      ...trackedSource([]),
+      async *items(): AsyncIterable<SourceItem> {
+        yield formatItem();
+        await lateAudio.promise;
+        yield audioItem(1, 0);
+        await sourceStopped.promise;
+        yield endItem(2, 1);
+      },
+      async stop() {
+        sourceStopped.resolve();
+      },
+    };
+    const session = new FakeSpeechSession(async function* () {});
+    const outcome = runTranscription({
+      source,
+      provider: {
+        providerId: "test",
+        modelId: "test",
+        openSession: async () => ok(session),
+      },
+      signal: new AbortController().signal,
+      mode: "endpointing",
+      keywords: [],
+      durationMs: 2_700_000,
+      onEvent: async () => {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(301_000);
+      lateAudio.resolve();
+      await vi.advanceTimersByTimeAsync(2_398_999);
+      expect(session.sent).toHaveLength(1);
+      expect(session.endInputSeen).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(session.endInputSeen).toBe(true);
+      expect(await outcome).toMatchObject({ value: { inputFrames: 480 } });
+      expect(session.terminated).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      lateAudio.resolve();
+      sourceStopped.resolve();
+      await outcome;
+      vi.useRealTimers();
+    }
   });
 
   it("preserves primary and secondary cleanup failures", async () => {

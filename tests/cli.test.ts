@@ -294,3 +294,22 @@ it("rejects machine output combined with the interactive terminal", async () => 
   ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   expect(output.lines).toEqual([]);
 });
+
+it("admits 45 minutes of live transcription and rejects a second more", async () => {
+  const admitted = appError("CONFIG_INVALID", "fixture reached transcription preflight");
+  const durations: (number | undefined)[] = [];
+  const deps: CliDeps = {
+    ...testDeps(),
+    transcribePort: async ({ durationMs }) => {
+      durations.push(durationMs);
+      throw admitted;
+    },
+  };
+  await expect(
+    runCli(["node", "urbuddy", "transcribe", "--duration", "2700"], deps, capture().output),
+  ).rejects.toBe(admitted);
+  await expect(
+    runCli(["node", "urbuddy", "transcribe", "--duration", "2701"], deps, capture().output),
+  ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  expect(durations).toEqual([2_700_000]);
+});
