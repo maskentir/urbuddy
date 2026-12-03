@@ -10,6 +10,7 @@ import { humanPacedMeeting, meetingSegments } from "./meeting-fixtures.mjs";
 import { ptyRelay, TerminalViewport } from "./terminal-viewport.mjs";
 
 const humanPace = process.argv.includes("--human-pace");
+const baseline = process.argv.includes("--baseline");
 const evidenceRoot =
   process.env.URBUDDY_TERMINAL_EVIDENCE ?? mkdtempSync(join(tmpdir(), "urbuddy-meeting-"));
 mkdirSync(evidenceRoot, { recursive: true });
@@ -59,7 +60,12 @@ const walkthrough = track(
   "walkthrough",
   spawn(
     process.execPath,
-    [walkthroughScript, "--meeting", ...(humanPace ? ["--human-pace"] : [])],
+    [
+      walkthroughScript,
+      "--meeting",
+      ...(humanPace ? ["--human-pace"] : []),
+      ...(baseline ? ["--baseline"] : []),
+    ],
     {
       env: { ...process.env, URBUDDY_WALKTHROUGH_ROOT: join(evidenceRoot, "fixture") },
     },
@@ -202,11 +208,50 @@ const understandLatest = understandBase + understandTurns.length;
 const total = Object.values(meetingSegments).flat().length;
 const claimLabels = { stated: "Dinyatakan", inferred: "Inferensi", unknown: "Belum diketahui" };
 
-let failure;
-try {
-  await waitFor("walkthrough startup", () => evidence.log.includes("Ctrl-C here"), startupMs);
-  startPty();
-  await expect("1 live bilingual opening caption", has(anchor.translation));
+async function checkBaseline() {
+  await expect("baseline live has no Catch Up shortcut", (current) => {
+    assert(!current.includes("catch up"), "baseline exposes Catch Up");
+    return mode("live · listening")(current);
+  });
+  for (const [name, segment] of Object.entries(meetingSegments).slice(1)) {
+    release();
+    await expect(
+      `baseline translates the final caption of the ${name} segment`,
+      has(segment.at(-1).translation),
+      humanPace ? timeoutMs : 15_000,
+    );
+  }
+  await expect(
+    "baseline meeting completes",
+    mode("live · completed review"),
+    humanPace ? (humanPacedMeeting.seconds + 60) * 1_000 : 15_000,
+  );
+  await press(
+    "h",
+    "baseline history retains every final with no assistance shortcuts",
+    (current) => {
+      if (!current.includes(`History · ${total}/${total} · translation`)) return false;
+      assert.doesNotMatch(
+        frame()
+          .split("\n")
+          .find((line) => line.includes("↑↓ select")) ?? "",
+        /(?:^|\s)[MCUR](?:\s|$)/,
+        "baseline history exposes assistance shortcuts",
+      );
+      return true;
+    },
+  );
+  const original = has(`History · ${total}/${total} · original`, personal.source);
+  await press("o", "baseline history opens the English original", original);
+  await press(
+    "d",
+    "baseline diagnostics preserves History selection",
+    (current) => original(current) && current.includes("source gaps"),
+  );
+  await press("\x1b", "baseline returns to Live", mode("live · completed review"));
+}
+
+async function checkAssistance() {
   await press("h", "1 history opens on the opening", has("History · 1/1"));
   await press("m", "1 mark last understood", has("last understood"));
   await press("\x1b", "1 back to live", mode("live · listening"));
@@ -345,6 +390,15 @@ try {
     await press("h", "6 history retains every final", has(`History · ${total}/${total}`));
     await press("\x1b", "6 back to live", mode("live · completed review"));
   }
+}
+
+let failure;
+try {
+  await waitFor("walkthrough startup", () => evidence.log.includes("Ctrl-C here"), startupMs);
+  startPty();
+  await expect("1 live bilingual opening caption", has(anchor.translation));
+  if (baseline) await checkBaseline();
+  else await checkAssistance();
   key("q");
   const exit = await Promise.race([
     pty.settled,
@@ -370,6 +424,7 @@ try {
           ? {}
           : { failure: failure.message, cause: String(failure.cause ?? "") }),
         humanPace,
+        baseline,
         exits: { walkthrough: walkthrough.exit, pty: pty?.exit },
         checks,
         backlog,
@@ -380,7 +435,7 @@ try {
     )}\n`,
   );
   const summary =
-    `pace=${humanPace ? "human" : "machine"} checks=${checks.length} ` +
+    `pace=${humanPace ? "human" : "machine"}${baseline ? " baseline" : ""} checks=${checks.length} ` +
     `untranslated-peak=${peak} elapsed=${elapsed()}ms evidence=${evidenceRoot}`;
   if (failure === undefined) console.log(`meeting-walkthrough: PASS ${summary}`);
   else {

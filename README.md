@@ -361,6 +361,8 @@ separately hash-pinned 12-minute synthetic source with one final every
 5 seconds. `pnpm terminal:meeting-check` drives the same walkthrough
 through a PTY and asserts each step (`--human-pace` takes about 13 minutes).
 Explanations, recaps, and replies come from offline fixtures, not a model.
+Use `pnpm terminal:walkthrough --meeting --human-pace --baseline` to
+rehearse the same meeting with bilingual captions, History, and Diagnostics.
 See
 [the integrated meeting record](docs/qualification/integrated-meeting-walkthrough-2026-11-30.md).
 
