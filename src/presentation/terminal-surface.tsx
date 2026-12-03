@@ -113,6 +113,8 @@ function statusLabel(status: CaptionSnapshot["status"]): string {
 
 function translationMarker(row: Caption): Marker | undefined {
   switch (row.translation.state) {
+    case "disabled":
+      return undefined;
     case "committed":
       return row.translation.uncertain
         ? { label: "coverage uncertain", compact: "uncertain", color: AMBER }
@@ -397,7 +399,7 @@ function planLayout(
   const latest = snapshot.rows.at(-1);
   const brand =
     state.translation === undefined
-      ? " · experimental"
+      ? " · source only · experimental"
       : ` · ${state.translation.source} → ${state.translation.target} · experimental`;
   const recap = state.catchUp?.citation === undefined ? state.catchUp?.view : undefined;
   const recapLines =

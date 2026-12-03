@@ -1,4 +1,4 @@
-import type { Caption, CaptionSnapshot } from "@modules/session/captions";
+import { CaptionHistory, type Caption, type CaptionSnapshot } from "@modules/session/captions";
 import type { CatchUpView } from "@modules/session/catch-up";
 import type { RespondView } from "@modules/session/respond";
 import {
@@ -282,6 +282,38 @@ describe("production terminal surface", () => {
     expect(output).toContain("Siap");
     expect(output).not.toContain("Ready");
     expect(output).toContain("Processing …");
+  });
+
+  test("shows source-only captions and source gaps without translation warnings", () => {
+    const captions = new CaptionHistory(false);
+    captions.accept(
+      {
+        type: "applied",
+        sessionId: "session",
+        streamId: "speech",
+        seq: 0,
+        kind: "final",
+        utteranceId: "one",
+        revision: 1,
+        text: "Original caption",
+      },
+      0,
+    );
+    captions.gap("Source gap");
+    const snapshot = captions.snapshot();
+    for (const viewport of [
+      { columns: 100, rows: 24, lines: [] },
+      { columns: 48, rows: 8, lines: [] },
+    ]) {
+      for (const selectedId of [undefined, "one"]) {
+        const state = makeState(snapshot, { selectedId, translation: undefined });
+        const output = render(state, viewport).lines.join("\n");
+        expect(output).toContain("source only");
+        expect(output).toContain("Original caption");
+        expect(output).toContain("1 gap");
+        expect(output).not.toMatch(/untranslated|translation unavailable|· unavailable/);
+      }
+    }
   });
 
   test("keeps every degradation indicator visible", () => {

@@ -3,7 +3,7 @@ import { translationMatchesRevision, type TranslationEvent } from "@modules/lang
 import type { SessionOutput } from "./events.js";
 
 type CaptionTranslation =
-  | { readonly state: "unavailable" | "pending" | "superseded" }
+  | { readonly state: "disabled" | "unavailable" | "pending" | "superseded" }
   | { readonly state: "failed"; readonly reason: string }
   | {
       readonly state: "committed" | "provisional";
@@ -56,8 +56,9 @@ export class CaptionHistory {
     const index = this.rows.findIndex((row) => row.id === output.utteranceId);
     const previous = this.rows[index];
     const final = output.kind === "final";
-    const translation: CaptionTranslation =
-      this.translate && final
+    const translation: CaptionTranslation = !this.translate
+      ? { state: "disabled" }
+      : final
         ? { state: "pending" }
         : previous?.translation.state === "provisional"
           ? { state: "superseded" }
@@ -87,6 +88,7 @@ export class CaptionHistory {
   }
 
   publish(event: TranslationEvent): void {
+    if (!this.translate) return;
     const index = this.rows.findIndex((row) => row.id === event.sourceUtteranceId);
     const row = this.rows[index];
     if (
