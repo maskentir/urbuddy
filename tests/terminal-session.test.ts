@@ -101,6 +101,23 @@ test("older or repeated publications leave the current caption and source intact
   ]);
 });
 
+test("source-only caption history preserves original text and declines unexpected translations", () => {
+  const admission = new SessionAdmission();
+  const captions = new CaptionHistory(false);
+  const { output } = admission.accept(line(0));
+  if (output.isErr()) throw output.error;
+  captions.accept(output.value, 0);
+  captions.publish(translation(1, "Tahan peti sembilan belas."));
+  captions.setStatus("completed");
+  expect(captions.snapshot().rows).toEqual([
+    expect.objectContaining({
+      text: "Hold crate nineteen.",
+      final: true,
+      translation: { state: "disabled" },
+    }),
+  ]);
+});
+
 test("caption history evicts older rows and finishes pending work honestly", () => {
   const admission = new SessionAdmission();
   const captions = new CaptionHistory(true);

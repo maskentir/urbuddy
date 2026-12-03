@@ -398,10 +398,15 @@ async function runCase(name, fixture) {
       for (const [index, text] of catchUpEvidence.entries()) {
         muse.turn(index + 2, text, undefined, 150 + 100 * index);
       }
-      await wait("all new finals arrive without moving the mark", () => {
-        const current = latestFrame();
-        return current.includes("last understood") && current.includes("5 untranslated");
-      });
+      if (bilingualCatchUp) {
+        await wait("all new finals arrive without moving the mark", () => {
+          const visible = latestFrame();
+          return visible.includes("last understood") && visible.includes("5 untranslated");
+        });
+      } else {
+        await commandAndWait("\x1b", "live · listening");
+        await wait("last source caption is visible", () => current().includes(catchUpEvidence[3]));
+      }
       await commandAndWait("c", "Recovering context");
       await wait("all three recap claims fit at 100 × 24", () =>
         [change, decision, open].every((claim) => current().includes(claim)),
