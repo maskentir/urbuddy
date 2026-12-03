@@ -78,6 +78,7 @@ export interface TranscribeDeps {
     catchUp?: CatchUpSession,
     understand?: UnderstandSession,
     respond?: RespondSession,
+    finish?: () => void,
   ) => TerminalHandle;
   readonly offlineCatchUp?: CatchUpOperation;
   readonly offlineRespond?: RespondOperation;
@@ -189,6 +190,8 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
     const translationSignal = AbortSignal.any([signal, translationController.signal]);
     const captions =
       input.interactive === true ? new CaptionHistory(translationConfig.enabled) : undefined;
+    const finishInput =
+      captions !== undefined && input.file === undefined ? new AbortController() : undefined;
     const sessionId = deps.sessionId ?? "transcribe";
     const assistance =
       captions !== undefined &&
@@ -363,6 +366,19 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
           catchUp,
           understand,
           respond,
+          finishInput === undefined
+            ? undefined
+            : () => {
+                if (
+                  captions.snapshot().status !== "running" ||
+                  signal.aborted ||
+                  finishInput.signal.aborted
+                )
+                  return;
+                captions.setStatus("settling");
+                finishInput.abort();
+                refresh();
+              },
         );
       }
       let source: CaptureSource;
@@ -440,6 +456,7 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
         ...(input.file === undefined && input.durationMs !== undefined
           ? { durationMs: input.durationMs }
           : {}),
+        ...(finishInput === undefined ? {} : { finishSignal: finishInput.signal }),
       });
       if (outcome.isErr()) {
         return await fail(outcome.error);

@@ -507,3 +507,106 @@ it("projects a capture gap and restarts translation context at the discontinuity
     ],
   });
 });
+
+it("finishes live input and translates the final turn before opening completed review", async () => {
+  const running = Promise.withResolvers<void>();
+  const reviewing = Promise.withResolvers<CaptionSnapshot>();
+  const sourceStop = Promise.withResolvers<void>();
+  const endInput = Promise.withResolvers<void>();
+  const cancel = new AbortController();
+  let finish: (() => void) | undefined;
+  let exit: (() => void) | undefined;
+  let stopCount = 0;
+  let released = false;
+  const source: CaptureSource = {
+    ...wavSource(),
+    async *items(): AsyncIterable<SourceItem> {
+      for await (const item of wavSource().items(cancel.signal)) {
+        if (item.type === "end") await sourceStop.promise;
+        yield item;
+      }
+    },
+    async stop() {
+      stopCount += 1;
+      sourceStop.resolve();
+    },
+    async dispose() {
+      released = true;
+      return ok(undefined);
+    },
+  };
+  const port = createTranscribePort({
+    clock: { now: () => 0, isoNow: () => "" },
+    loopbackEndpoint: false,
+    translationLoopbackEndpoint: false,
+    spawnCapture: () => ok(source),
+    createProvider: () =>
+      ok({
+        ...fakeSpeech([]),
+        openSession: async () =>
+          ok({
+            ...scriptedSession([]),
+            async *events(): AsyncIterable<SpeechProviderEvent> {
+              await endInput.promise;
+              yield { type: "completed", turnRef: "last", text: "Finish the meeting." };
+            },
+            async endInput() {
+              endInput.resolve();
+              return ok(undefined);
+            },
+          }),
+      }),
+    createTranslator: () => ok(echoTranslator()),
+    openTerminal: (
+      _initial,
+      quit,
+      _cancel,
+      _catchUp,
+      _understand,
+      _respond,
+      finishInput?: () => void,
+    ) => {
+      finish = finishInput;
+      exit = quit;
+      return {
+        update: (snapshot) => {
+          if (snapshot.status === "running") running.resolve();
+          if (snapshot.status === "completed") reviewing.resolve(snapshot);
+        },
+        close: async () => {},
+      };
+    },
+  });
+  const outcome = port({
+    mode: "endpointing",
+    keywords: [],
+    json: false,
+    translate: true,
+    interactive: true,
+    signal: cancel.signal,
+    output: { out: () => {}, errLine: () => {} },
+  });
+  try {
+    await running.promise;
+    expect(finish).toBeTypeOf("function");
+    finish?.();
+    finish?.();
+    const snapshot = await reviewing.promise;
+    expect(released).toBe(true);
+    expect(stopCount).toBe(1);
+    expect(snapshot.rows).toMatchObject([
+      {
+        text: "Finish the meeting.",
+        translation: { state: "committed", text: "ID: Finish the meeting." },
+      },
+    ]);
+    if (exit === undefined) throw new Error("review exit is unavailable");
+    exit();
+    expect(await outcome).toMatchObject({ value: { finals: 1 } });
+  } finally {
+    cancel.abort();
+    sourceStop.resolve();
+    endInput.resolve();
+    await outcome;
+  }
+});

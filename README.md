@@ -215,8 +215,9 @@ node dist/bootstrap/main.js --env-file .env transcribe --duration 1800 --allow-e
 
 `--duration 1800` requests 30 minutes. Run
 `node dist/bootstrap/main.js transcribe --help` for the supported range.
-When omitted, the live duration defaults to 30 seconds. Press Q to stop
-capture early. Live mode sends system audio to Muse and finalized text
+When omitted, the live duration defaults to 30 seconds. Press S to finish
+capture early and open review after the pending captions settle. Live mode
+sends system audio to Muse and finalized text
 with recent context to the configured translation provider.
 
 To use a WAV instead of live capture:
@@ -253,10 +254,11 @@ history. Esc returns to Live in one action. History is bounded and kept in
 session memory.
 
 D toggles diagnostics without changing selection or language. The display
-identifies clipped diagnostic detail. Q stops an active session or exits
-completed review. Ctrl-C cancels. Completed review opens after source and
-translation settlement, with History and diagnostics still available.
-Plain-text and JSON modes exit when work finishes.
+identifies clipped diagnostic detail. In a live capture session, S stops
+audio and lets pending transcription and translation finish before opening
+review. Q stops an active session or exits completed review. Ctrl-C cancels.
+History and diagnostics stay available in completed review. Plain-text and
+JSON modes exit when work finishes.
 
 The supported minimum is 48 × 8. Smaller terminals show a resize prompt
 and keep Q and Ctrl-C active. On resize the app retains the selected

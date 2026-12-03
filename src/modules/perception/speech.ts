@@ -280,6 +280,7 @@ export interface TranscriptionInput {
   readonly mode: SpeechMode;
   readonly keywords: readonly string[];
   readonly durationMs?: number;
+  readonly finishSignal?: AbortSignal;
   readonly onEvent: (event: TranscriptEvent) => Promise<void>;
   readonly onFormat?: (format: { sampleRate: number; channels: number }) => Promise<void>;
 }
@@ -397,13 +398,23 @@ export async function runTranscription(
     })();
   };
 
+  let sourceStop: Promise<void> | undefined;
+  const requestFinish = (): void => {
+    if (sourceStop !== undefined || operation.signal.aborted) return;
+    sourceStop = input.source.stop().catch((thrown: unknown) => {
+      failure ??= toAppError(thrown, "transcription source stop failed");
+      operation.abort();
+    });
+  };
   const durationTimer =
-    input.durationMs === undefined
-      ? undefined
-      : setTimeout(() => {
-          void input.source.stop().catch(() => undefined);
-        }, input.durationMs);
+    input.durationMs === undefined ? undefined : setTimeout(requestFinish, input.durationMs);
+  input.finishSignal?.addEventListener("abort", requestFinish, { once: true });
+  const releaseFinish = (): void => {
+    clearTimeout(durationTimer);
+    input.finishSignal?.removeEventListener("abort", requestFinish);
+  };
   try {
+    if (input.finishSignal?.aborted === true) requestFinish();
     let sawEnd = false;
     for await (const item of input.source.items(operation.signal)) {
       if (input.signal.aborted) {
@@ -503,9 +514,9 @@ export async function runTranscription(
     if (session === undefined) {
       throw appError("VALIDATION_FAILED", "audio source produced no audio format");
     }
-    if (durationTimer !== undefined) {
-      clearTimeout(durationTimer);
-    }
+    releaseFinish();
+    if (sourceStop !== undefined) await awaitOutput(sourceStop, input.signal);
+    if (failure !== undefined) throw failure;
     const inputEnded = await session.endInput();
     if (inputEnded.isErr()) {
       throw inputEnded.error;
@@ -562,9 +573,7 @@ export async function runTranscription(
         : { providerSessionId: session.providerSessionId }),
     });
   } catch (thrown: unknown) {
-    if (durationTimer !== undefined) {
-      clearTimeout(durationTimer);
-    }
+    releaseFinish();
     input.signal.removeEventListener("abort", releaseCallerAbort);
     const primary = failure ?? toAppError(thrown, "transcription failed");
     const stopError = await input.source

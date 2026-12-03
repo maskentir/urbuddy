@@ -49,6 +49,7 @@ export interface TerminalRespond {
 }
 
 export interface TerminalState {
+  readonly canFinish?: boolean;
   readonly respond?: TerminalRespond;
   readonly catchUp?: TerminalCatchUp;
   readonly understand?: TerminalUnderstand;
@@ -602,6 +603,8 @@ function SessionControls({
   const diagnostics = compact ? "diag" : "diagnostics";
   const catchUp = state.catchUp;
   const compactRecap = layout.width < 76;
+  const finishHint: readonly ControlHint[] =
+    state.canFinish === true && state.snapshot.status === "running" ? [["S", "finish"]] : [];
   if (layout.response !== undefined || state.respond?.citation !== undefined) {
     return (
       <KeyboardHints
@@ -727,6 +730,7 @@ function SessionControls({
           ["O", compact ? "" : "original"],
           ...(catchUp === undefined ? [] : ([["C", compact ? "" : "catch up"]] as const)),
           ["D", diagnostics],
+          ...finishHint,
           ["q", exitLabel],
         ]}
       />
@@ -735,6 +739,7 @@ function SessionControls({
   const global: readonly ControlHint[] = [
     ["Esc", "live"],
     ["D", diagnostics],
+    ...finishHint,
     ["q", exitLabel],
   ];
   if (!layout.splitControls) {
@@ -1022,6 +1027,7 @@ function RespondBody({
 export type TerminalAction =
   | "cancel"
   | "stop"
+  | "finish"
   | "live"
   | "history"
   | "original"
@@ -1047,6 +1053,8 @@ function terminalAction(input: string, key: Key): TerminalAction | undefined {
   switch (letter) {
     case "q":
       return "stop";
+    case "s":
+      return "finish";
     case "h":
       return "history";
     case "o":
@@ -1082,6 +1090,7 @@ function TerminalApp({
     (input, key) => {
       const action = terminalAction(input, key);
       if (action === undefined) return;
+      if (action === "finish" && (layout === undefined || state.canFinish !== true)) return;
       if (action === "mark" && !canMarkLastUnderstood(state)) return;
       onAction(action);
     },
