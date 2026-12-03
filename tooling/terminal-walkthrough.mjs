@@ -24,6 +24,8 @@ import {
 import { understandTurns } from "./understand-fixtures.mjs";
 
 const meeting = process.argv.includes("--meeting");
+const baseline = process.argv.includes("--baseline");
+assert(!baseline || meeting, "--baseline requires --meeting");
 const humanPace = meeting && process.argv.includes("--human-pace");
 const understand = process.argv.includes("--understand");
 const respond = process.argv.includes("--respond");
@@ -93,6 +95,7 @@ const command = [
                 : understand
                   ? "understand"
                   : "id",
+          ...(baseline ? ["--baseline"] : []),
         ]
       : [
           cli,
@@ -113,16 +116,27 @@ console.log(`  ${command}`);
 console.log("");
 if (meeting) {
   console.log("One offline meeting in five segments. Press Enter here to release the next one.");
-  console.log("1 Live: read the opening caption, then H, M to mark it as last understood, Esc.");
-  console.log("2 Missed context: four finals arrive. Press C for Catch Up and Enter on a claim");
-  console.log("  for its English source. Release segment 3 while the recap is open.");
-  console.log("3 Understand: H, select vet, sign off, hold off, it, unless or by noon, then U.");
-  console.log("  Enter opens the source, Down the supporting context.");
-  console.log("4 Respond: H on the question about Monday, then R while it is the latest caption.");
-  console.log("5 Release the correction while the reply is open; it withdraws the reply. R again");
-  console.log(
-    "  refuses. The later questions are grounded, ambiguous, or about your availability.",
-  );
+  if (baseline) {
+    console.log("Baseline: bilingual Live, History, and Diagnostics.");
+    console.log("Release segments in order after the previous segment finishes.");
+    console.log("In the meeting terminal: H for History, O for the other language track,");
+    console.log("D for Diagnostics, Esc for Live, and Q to stop or exit review.");
+  } else {
+    console.log("1 Live: read the opening caption, then H, M to mark it as last understood, Esc.");
+    console.log("2 Missed context: four finals arrive. Press C for Catch Up and Enter on a claim");
+    console.log("  for its English source. Release segment 3 while the recap is open.");
+    console.log("3 Understand: H, select vet, sign off, hold off, it, unless or by noon, then U.");
+    console.log("  Enter opens the source, Down the supporting context.");
+    console.log(
+      "4 Respond: H on the question about Monday, then R while it is the latest caption.",
+    );
+    console.log(
+      "5 Release the correction while the reply is open; it withdraws the reply. R again",
+    );
+    console.log(
+      "  refuses. The later questions are grounded, ambiguous, or about your availability.",
+    );
+  }
   if (humanPace) {
     console.log("Human pace: one final every 5 s and a 12-minute synthetic source. Take your");
     console.log("time between segments. Q stops the session; after 12 minutes Q exits review.");

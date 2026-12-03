@@ -27,9 +27,10 @@ const file = process.argv[2];
 assert(file);
 const humanPaced = process.argv[3] === "meeting-human-paced";
 const meeting = process.argv[3] === "meeting" || humanPaced;
-const understand = process.argv[3] === "understand" || meeting;
-const respond = process.argv[3] === "respond" || meeting;
-const bilingual = process.argv[3] === "id" || understand || respond;
+const baseline = meeting && process.argv.includes("--baseline");
+const understand = process.argv[3] === "understand" || (meeting && !baseline);
+const respond = process.argv[3] === "respond" || (meeting && !baseline);
+const bilingual = process.argv[3] === "id" || meeting || understand || respond;
 const translationEndpoint = process.env[TRANSLATE_ENDPOINT_ENV];
 if (bilingual) assert(isLoopbackTranslationEndpoint(translationEndpoint));
 const cancelled = new AbortController();
@@ -73,41 +74,40 @@ const port = createTranscribePort({
         },
       }
     : {}),
-  offlineCatchUp: async (
-    { sessionId, generation, targetLanguage, anchor, cutoff, evidence },
-    signal,
-  ) => {
-    await delay(120, undefined, { signal });
-    const scope = { sessionId, generation, targetLanguage, anchor, cutoff };
-    const expectedLanguage = bilingual ? "id" : "en";
-    if (targetLanguage !== expectedLanguage) return { ...scope, partial: true, claims: [] };
-    const [changes, state, open] = catchUpClaims[expectedLanguage];
-    if (JSON.stringify(evidence.map((row) => row.text)) !== JSON.stringify(catchUpEvidence)) {
-      return { ...scope, partial: true, claims: [] };
-    }
-    const citations = evidence.map(({ id, revision }) => ({ id, revision }));
-    return {
-      ...scope,
-      partial: false,
-      claims: [
-        {
-          section: "changes",
-          text: changes,
-          citations: citations.slice(0, 3),
-        },
-        {
-          section: "state",
-          text: state,
-          citations: citations.slice(2, 3),
-        },
-        {
-          section: "open",
-          text: open,
-          citations: citations.slice(3),
-        },
-      ],
-    };
-  },
+  offlineCatchUp: baseline
+    ? undefined
+    : async ({ sessionId, generation, targetLanguage, anchor, cutoff, evidence }, signal) => {
+        await delay(120, undefined, { signal });
+        const scope = { sessionId, generation, targetLanguage, anchor, cutoff };
+        const expectedLanguage = bilingual ? "id" : "en";
+        if (targetLanguage !== expectedLanguage) return { ...scope, partial: true, claims: [] };
+        const [changes, state, open] = catchUpClaims[expectedLanguage];
+        if (JSON.stringify(evidence.map((row) => row.text)) !== JSON.stringify(catchUpEvidence)) {
+          return { ...scope, partial: true, claims: [] };
+        }
+        const citations = evidence.map(({ id, revision }) => ({ id, revision }));
+        return {
+          ...scope,
+          partial: false,
+          claims: [
+            {
+              section: "changes",
+              text: changes,
+              citations: citations.slice(0, 3),
+            },
+            {
+              section: "state",
+              text: state,
+              citations: citations.slice(2, 3),
+            },
+            {
+              section: "open",
+              text: open,
+              citations: citations.slice(3),
+            },
+          ],
+        };
+      },
 });
 const result = await port({
   file,

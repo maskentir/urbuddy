@@ -34,6 +34,38 @@ accepted only by the tooling entry, after its whole-file SHA-256 matches
 unchanged. With the 2-second source, the walkthrough releases any segments
 still pending 12 s after the source ends, so it cannot reach that bound.
 
+## Bilingual baseline rehearsal
+
+Build with `pnpm build`, then start the facilitator terminal with
+`pnpm terminal:walkthrough --meeting --human-pace --baseline`. Run its
+printed command in the participant terminal. Use the same fixture,
+segment order, and pacing as the assistance walkthrough. The baseline
+provides Live, History, source and translation inspection, and
+Diagnostics. Catch Up, Understand, and Respond are disabled.
+
+1. Start at 100 × 24. After the opening caption, release each segment
+   with Enter in the facilitator terminal. Wait for the current segment
+   to finish before releasing the next. Let the participant follow in
+   Live and recover missed details independently.
+2. After the correction segment, ask what changed in the rollout plan
+   and which conditions still apply. Record the first answer before any
+   feedback. Ask the participant to locate the supporting English
+   caption from History and return to Live. Record time, commands, and
+   any facilitator prompts.
+3. Ask the participant to open Diagnostics and report the source gap
+   count and the translation status. Record the displayed values
+   alongside the answer. At the end of the source, check completed
+   review, then have the participant exit with Q. Stop the loopback with
+   Ctrl-C in the facilitator terminal.
+
+Use `pnpm terminal:meeting-check --baseline` for the compiled
+machine-paced rehearsal check. Add `--human-pace` to exercise completion
+with the 12-minute synthetic fixture. Keep participant observations
+local and record prior exposure to the fixture. This rehearsal is one
+input to the Milestone 5 follow, review, and diagnosis gate. It uses
+authored speech and translations and does not provide a counterbalanced
+comparison or full-meeting evidence from real conversation.
+
 ## Fixture behavior and product behavior
 
 Fixture behavior is what the offline operations return. Product behavior is
