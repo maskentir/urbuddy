@@ -31,7 +31,7 @@ export interface CaptionSnapshot {
   readonly detail?: string;
 }
 
-const HISTORY_CAPACITY = 120;
+const HISTORY_CAPACITY = { standard: 120, live: 600 } as const;
 
 export class CaptionHistory {
   private readonly rows: Caption[] = [];
@@ -42,7 +42,14 @@ export class CaptionHistory {
   private status: CaptionSnapshot["status"] = "starting";
   private detail: string | undefined;
 
-  constructor(private readonly translate: boolean) {}
+  private readonly capacity: number;
+
+  constructor(
+    private readonly translate: boolean,
+    retention: keyof typeof HISTORY_CAPACITY = "standard",
+  ) {
+    this.capacity = HISTORY_CAPACITY[retention];
+  }
 
   accept(output: SessionOutput, atMs: number): void {
     if (output.type !== "applied") return;
@@ -69,7 +76,7 @@ export class CaptionHistory {
       return;
     }
     this.rows.push(row);
-    if (this.rows.length > HISTORY_CAPACITY) {
+    if (this.rows.length > this.capacity) {
       const evicted = this.rows.shift();
       this.highestEvictedFinalSequence = Math.max(
         this.highestEvictedFinalSequence,

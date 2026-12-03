@@ -189,7 +189,12 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
     const translationController = new AbortController();
     const translationSignal = AbortSignal.any([signal, translationController.signal]);
     const captions =
-      input.interactive === true ? new CaptionHistory(translationConfig.enabled) : undefined;
+      input.interactive === true
+        ? new CaptionHistory(
+            translationConfig.enabled,
+            input.file === undefined ? "live" : "standard",
+          )
+        : undefined;
     const finishInput =
       captions !== undefined && input.file === undefined ? new AbortController() : undefined;
     const sessionId = deps.sessionId ?? "transcribe";

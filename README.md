@@ -251,7 +251,9 @@ The line range follows the text directly. O switches language tracks and
 resets the page. New speech and translation updates preserve selection.
 Expired selections are marked, and the arrow keys select available
 history. Esc returns to Live in one action. History is bounded and kept in
-session memory.
+session memory. Live capture retains up to 600 captions. Home and End jump
+to the first or last retained caption in live-session History, including
+after capture ends. WAV sessions retain up to 120 captions.
 
 D toggles diagnostics without changing selection or language. The display
 identifies clipped diagnostic detail. In a live capture session, S stops

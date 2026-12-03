@@ -45,7 +45,7 @@ export function openTerminal(
 ): TerminalHandle {
   let state: TerminalState = {
     ...initial,
-    ...(finish === undefined ? {} : { canFinish: true }),
+    ...(finish === undefined ? {} : { liveCapture: true }),
     ...(respond === undefined ? {} : { respond: { view: undefined, citation: undefined } }),
     ...(catchUp === undefined
       ? {}
@@ -315,6 +315,12 @@ export function openTerminal(
           : (state.selectedId ?? state.snapshot.rows.at(-1)?.id),
         expired: false,
       };
+    if (action === "first-caption" || action === "last-caption") {
+      const selected = state.snapshot.rows.at(action === "first-caption" ? 0 : -1);
+      if (selected !== undefined) {
+        state = { ...state, selectedId: selected.id, expired: false };
+      }
+    }
     if (action === "up" || action === "down") {
       const rows = state.snapshot.rows;
       if (rows.length > 0) {

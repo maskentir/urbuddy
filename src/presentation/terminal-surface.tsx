@@ -49,7 +49,7 @@ export interface TerminalRespond {
 }
 
 export interface TerminalState {
-  readonly canFinish?: boolean;
+  readonly liveCapture?: boolean;
   readonly respond?: TerminalRespond;
   readonly catchUp?: TerminalCatchUp;
   readonly understand?: TerminalUnderstand;
@@ -604,7 +604,7 @@ function SessionControls({
   const catchUp = state.catchUp;
   const compactRecap = layout.width < 76;
   const finishHint: readonly ControlHint[] =
-    state.canFinish === true && state.snapshot.status === "running" ? [["S", "finish"]] : [];
+    state.liveCapture === true && state.snapshot.status === "running" ? [["S", "finish"]] : [];
   if (layout.response !== undefined || state.respond?.citation !== undefined) {
     return (
       <KeyboardHints
@@ -762,6 +762,7 @@ function SessionControls({
           ["↑↓", "select"],
           ["PgUp/PgDn", "page"],
           ["O", "original"],
+          ...(!compact && state.liveCapture === true ? ([["Home/End", "jump"]] as const) : []),
           ...(state.respond === undefined ? [] : ([["R", "respond"]] as const)),
           ...(state.understand === undefined
             ? []
@@ -1034,6 +1035,8 @@ export type TerminalAction =
   | "diagnostics"
   | "up"
   | "down"
+  | "first-caption"
+  | "last-caption"
   | "mark"
   | "catch-up"
   | "understand"
@@ -1049,6 +1052,8 @@ function terminalAction(input: string, key: Key): TerminalAction | undefined {
   if (key.escape) return "live";
   if (key.upArrow) return "up";
   if (key.downArrow) return "down";
+  if (key.home) return "first-caption";
+  if (key.end) return "last-caption";
   if (key.return) return "citation";
   switch (letter) {
     case "q":
@@ -1090,7 +1095,12 @@ function TerminalApp({
     (input, key) => {
       const action = terminalAction(input, key);
       if (action === undefined) return;
-      if (action === "finish" && (layout === undefined || state.canFinish !== true)) return;
+      if (action === "finish" && (layout === undefined || state.liveCapture !== true)) return;
+      if (
+        (action === "first-caption" || action === "last-caption") &&
+        (layout === undefined || !state.history || state.liveCapture !== true)
+      )
+        return;
       if (action === "mark" && !canMarkLastUnderstood(state)) return;
       onAction(action);
     },
