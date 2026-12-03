@@ -179,6 +179,12 @@ Source: Meta Model API speech-to-text and Voice API reference pages.
 
 - `urbuddy transcribe --file <wav> --allow-egress` paces WAV input
   as a live stream through the same adapter as live capture.
+- Live transcription can opt in to a 45-minute local capture deadline.
+  The shorter deadline leaves headroom for draining below the documented
+  60-minute Muse session limit. The default remains 30 seconds. This changes
+  the local limit for `transcribe`, while the standalone `capture` command
+  retains its diagnostic duration range. Full-duration live provider
+  behavior and rotation still require qualification.
 - Deterministic acceptance runs against a local `ws` server; no CI
   job makes paid calls. `pnpm smoke:transcribe` (`tooling/smoke-transcribe.mjs`)
   exercises the compiled CLI end to end against a local server and

@@ -3,6 +3,7 @@ import { appError, toAppError, type AppError, type ErrorCode } from "@kernel/err
 import { EXIT_CODES, type ExitCode } from "@kernel/exit-codes";
 import type { CorrelationId, SessionId } from "@kernel/ids";
 import type { ConfigFlags, ImmutableSessionConfig } from "@modules/config/loader";
+import { MAX_TRANSCRIPTION_DURATION_SECONDS } from "@modules/perception/speech";
 import { stripFormatting, toStableJson } from "@platform/output";
 import type { AppPaths } from "@platform/paths";
 import { Command, CommanderError } from "commander";
@@ -267,7 +268,11 @@ export function createProgram(deps: CliDeps, providedOutput?: CliOutput): Comman
     .option("--provider <name>", "speech provider (muse)")
     .option("--stt-model <id>", "supported speech model")
     .option("--file <wav>", "transcribe a local WAV file paced as a live stream")
-    .option("--duration <seconds>", "live capture duration in seconds (1 to 300)", "30")
+    .option(
+      "--duration <seconds>",
+      `live capture duration in seconds (1 to ${MAX_TRANSCRIPTION_DURATION_SECONDS})`,
+      "30",
+    )
     .option("--mode <mode>", "recognition mode (endpointing or diarization)", "endpointing")
     .option("--keywords <terms>", "comma-separated vocabulary biasing terms")
     .option("--json", "emit one stable JSON object per line", false)
@@ -306,16 +311,17 @@ export function createProgram(deps: CliDeps, providedOutput?: CliOutput): Comman
         if (options.mode !== "endpointing" && options.mode !== "diarization") {
           throw appError("VALIDATION_FAILED", "transcribe mode must be endpointing or diarization");
         }
-        if (!/^\d+$/.test(options.duration)) {
-          throw appError("VALIDATION_FAILED", "transcribe duration must be 1 to 300 seconds");
-        }
-        const durationSeconds = Number.parseInt(options.duration, 10);
+        const durationSeconds = Number(options.duration);
         if (
+          !/^\d+$/.test(options.duration) ||
           !Number.isSafeInteger(durationSeconds) ||
           durationSeconds < 1 ||
-          durationSeconds > 300
+          durationSeconds > MAX_TRANSCRIPTION_DURATION_SECONDS
         ) {
-          throw appError("VALIDATION_FAILED", "transcribe duration must be 1 to 300 seconds");
+          throw appError(
+            "VALIDATION_FAILED",
+            `transcribe duration must be 1 to ${MAX_TRANSCRIPTION_DURATION_SECONDS} seconds`,
+          );
         }
         const keywords =
           options.keywords === undefined
