@@ -267,7 +267,8 @@ completed review. Ctrl-C cancels.
 History and diagnostics stay available in completed review. In live-session
 History after capture ends, press /, type a phrase, and press Enter. Search
 opens the latest match in a final source caption or committed translation.
-Press N for older matches. Esc closes the search prompt. While editing, Q
+Press N for older matches or P for newer matches. Both directions wrap at
+the ends of the results. Esc closes the search prompt. While editing, Q
 enters text and Ctrl-C exits the session. Search runs locally over retained
 captions. Plain-text and JSON modes exit when work finishes.
 

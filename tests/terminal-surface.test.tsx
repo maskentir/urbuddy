@@ -342,6 +342,27 @@ describe("production terminal surface", () => {
       );
       ui.stdin.write("/");
       await vi.waitFor(() => expect(actions.mock.calls).toEqual([["history"], ["history-search"]]));
+      ui.stdin.write("p");
+      ui.stdin.write("h");
+      await vi.waitFor(() =>
+        expect(actions.mock.calls).toEqual([["history"], ["history-search"], ["history"]]),
+      );
+      ui.rerender(
+        createTerminalFrame(
+          makeState(
+            { ...snapshot, status: "completed" },
+            {
+              liveCapture: true,
+              selectedId: selected.id,
+              historySearch: { query: "Opening", status: "ready" },
+            },
+          ),
+          viewport,
+          actions,
+        ),
+      );
+      ui.stdin.write("p");
+      await vi.waitFor(() => expect(actions).toHaveBeenLastCalledWith("history-search-newer"));
     } finally {
       ui.unmount();
     }
@@ -380,7 +401,11 @@ describe("production terminal surface", () => {
     }
   });
 
-  test("keeps search and exit controls visible in compact completed History", () => {
+  test.each([
+    [48, "/ find · N/P match · Esc live · D diag · q exit"],
+    [61, "/ find · N/P match · Esc live · D diagnostics · q exit"],
+    [62, "/ find · N older · P newer · Esc live · D diagnostics · q exit"],
+  ] as const)("keeps search and exit controls visible at %i columns", (columns, controls) => {
     const selected = row("one", "Opening", { state: "unavailable" });
     const snapshot = makeSnapshot([selected], { status: "completed" });
     const view = render(
@@ -389,9 +414,9 @@ describe("production terminal surface", () => {
         selectedId: selected.id,
         historySearch: { query: "Opening", status: "ready" },
       }),
-      { columns: 48, rows: 8, lines: [] },
+      { columns, rows: 8, lines: [] },
     );
-    expect(view.lines.join(" ")).toContain("/ find · N older · Esc live · D diag · q exit");
+    expect(view.lines.join(" ")).toContain(controls);
   });
 
   test("uses a real smaller viewport with exit controls", () => {

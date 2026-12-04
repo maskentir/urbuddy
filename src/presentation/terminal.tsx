@@ -300,10 +300,12 @@ export function openTerminal(
       case "history-search-cancel":
         state = { ...state, historySearch: undefined };
         return true;
-      case "history-search-next":
+      case "history-search-older":
+      case "history-search-newer":
       case "history-search-submit": {
-        const beforeId = action === "history-search-next" ? state.selectedId : undefined;
-        const match = findHistoryMatch(state.snapshot.rows, search.query, beforeId);
+        const selectedId = action === "history-search-submit" ? undefined : state.selectedId;
+        const direction = action === "history-search-newer" ? "newer" : "older";
+        const match = findHistoryMatch(state.snapshot.rows, search.query, selectedId, direction);
         state =
           match === undefined
             ? { ...state, historySearch: { query: search.query, status: "no-match" } }
