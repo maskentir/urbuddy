@@ -772,10 +772,11 @@ function SessionControls({
       />
     );
   }
+  const singleLineLiveHistory = !layout.splitControls && finishHint.length > 0;
   const global: readonly ControlHint[] = [
     ...searchHints,
     ["Esc", "live"],
-    ["D", diagnostics],
+    ["D", singleLineLiveHistory && compact ? "" : diagnostics],
     ...finishHint,
     ["q", exitLabel],
   ];
@@ -784,7 +785,7 @@ function SessionControls({
       <KeyboardHints
         hints={[
           ["↑↓", ""],
-          ["PgUp/Dn", ""],
+          [singleLineLiveHistory ? "Pg" : "PgUp/Dn", ""],
           ["O", ""],
           ...(state.understand === undefined ? [] : ([["U", ""]] as const)),
           ...global,
