@@ -225,6 +225,30 @@ describe("production terminal surface", () => {
     }
   });
 
+  test.each([48, 60, 62, 63, 64])(
+    "keeps finish and stop visible in active live History at %i × 8",
+    (columns) => {
+      const caption = row("one", "Open the review.", {
+        state: "committed",
+        text: "Buka peninjauan.",
+        uncertain: false,
+      });
+      const state = makeState(makeSnapshot([caption]), {
+        liveCapture: true,
+        selectedId: caption.id,
+        diagnostics: true,
+        notices: [{ full: "Synthetic audio disclosure", compact: "Synthetic audio disclosure" }],
+      });
+      const output = render(state, { columns, rows: 8, lines: [] }).lines.join("\n");
+      expect(output).toContain("Buka peninjauan.");
+      expect(output).toContain("Synthetic audio disclosure");
+      expect(output).toContain("Esc live");
+      expect(output).toContain("S finish");
+      expect(output).toContain("q stop");
+      if (columns >= 63) expect(output).toContain("PgUp/Dn");
+    },
+  );
+
   test("routes Home and End only from live capture History", async () => {
     const viewport = { columns: 48, rows: 8 };
     const snapshot = makeSnapshot([row("one", "Opening", { state: "unavailable" })]);
