@@ -9,23 +9,39 @@ function normalize(text: string): string {
   return historySearchText(text).normalize("NFKC").toLowerCase().trim();
 }
 
-export function findHistoryMatch(
+export interface HistoryMatch {
+  readonly id: string;
+  readonly original: boolean;
+  readonly rowIndex: number;
+}
+
+export function findHistoryMatches(
   rows: readonly Caption[],
   query: string,
-  selectedId?: string,
-  direction: "older" | "newer" = "older",
-): { readonly id: string; readonly original: boolean } | undefined {
+): readonly HistoryMatch[] {
   const needle = normalize(query);
-  if (needle === "") return undefined;
-  const selectedIndex = rows.findIndex((row) => row.id === selectedId);
-  const step = direction === "newer" ? 1 : -1;
-  const start = selectedIndex < 0 ? rows.length - 1 : selectedIndex + step;
-  for (let offset = 0; offset < rows.length; offset++) {
-    const row = rows[(start + offset * step + rows.length) % rows.length];
+  if (needle === "") return [];
+  const matches: HistoryMatch[] = [];
+  for (let rowIndex = rows.length - 1; rowIndex >= 0; rowIndex--) {
+    const row = rows[rowIndex];
     if (!row?.final) continue;
-    if (row.translation.state === "committed" && normalize(row.translation.text).includes(needle))
-      return { id: row.id, original: false };
-    if (normalize(row.text).includes(needle)) return { id: row.id, original: true };
+    if (row.translation.state === "committed" && normalize(row.translation.text).includes(needle)) {
+      matches.push({ id: row.id, original: false, rowIndex });
+    } else if (normalize(row.text).includes(needle)) {
+      matches.push({ id: row.id, original: true, rowIndex });
+    }
   }
-  return undefined;
+  return matches;
+}
+
+export function navigateHistoryMatches(
+  matches: readonly HistoryMatch[],
+  selectedIndex: number,
+  direction: "older" | "newer",
+): HistoryMatch | undefined {
+  if (selectedIndex === -1) return matches[0];
+  if (direction === "newer") {
+    return matches.findLast((match) => match.rowIndex > selectedIndex) ?? matches.at(-1);
+  }
+  return matches.find((match) => match.rowIndex < selectedIndex) ?? matches[0];
 }
