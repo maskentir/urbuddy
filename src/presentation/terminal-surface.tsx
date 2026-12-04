@@ -83,6 +83,7 @@ function canSearchHistory(state: TerminalState): boolean {
   return (
     state.liveCapture === true &&
     state.snapshot.status === "completed" &&
+    state.snapshot.rows.length > 0 &&
     state.history &&
     state.catchUp?.view === undefined &&
     state.understand?.view === undefined &&
@@ -441,7 +442,9 @@ function planLayout(
     state.catchUp?.citation !== undefined ||
     state.understand?.citation !== undefined ||
     state.respond?.citation !== undefined;
-  const splitControls = state.history && !inspecting && (rows > 8 || canSearchHistory(state));
+  const emptyLiveSession = state.liveCapture === true && snapshot.rows.length === 0;
+  const splitControls =
+    state.history && !inspecting && !emptyLiveSession && (rows > 8 || canSearchHistory(state));
   const minimumBody =
     response !== undefined || explanation?.status === "ready"
       ? 3
@@ -451,7 +454,7 @@ function planLayout(
           ? 2
           : selected !== undefined
             ? 3
-            : latest !== undefined && translationMarker(latest)
+            : emptyLiveSession || (latest !== undefined && translationMarker(latest))
               ? 2
               : 1;
   let spare = rows - (stacked ? 2 : 1) - (splitControls ? 2 : 1) - minimumBody;
@@ -497,6 +500,7 @@ function planLayout(
   return {
     width,
     rows,
+    emptyLiveSession,
     brand,
     status,
     stacked,
@@ -630,6 +634,13 @@ function SessionControls({
   const compactRecap = layout.width < 76;
   const finishHint: readonly ControlHint[] =
     state.liveCapture === true && state.snapshot.status === "running" ? [["S", "finish"]] : [];
+  if (layout.emptyLiveSession && history) {
+    return (
+      <KeyboardHints
+        hints={[["Esc", "live"], ["D", diagnostics], ...finishHint, ["q", exitLabel]]}
+      />
+    );
+  }
   if (layout.response !== undefined || state.respond?.citation !== undefined) {
     return (
       <KeyboardHints
@@ -1257,6 +1268,21 @@ function TerminalApp({
             width={layout.width}
             rows={layout.bodyRows - 2}
           />
+        ) : layout.emptyLiveSession ? (
+          <>
+            <Text color={CYAN} wrap="truncate-end">
+              {state.snapshot.status === "starting" ||
+              state.snapshot.status === "running" ||
+              state.snapshot.status === "settling"
+                ? "Waiting for captions"
+                : "Session ended without captions"}
+            </Text>
+            <Text dimColor wrap="truncate-end">
+              {state.snapshot.audioProgressReported
+                ? "Provider reported audio processed"
+                : "No provider audio progress reported"}
+            </Text>
+          </>
         ) : layout.conversation !== undefined ? (
           <LiveView
             conversation={layout.conversation}

@@ -23,6 +23,7 @@ export interface Caption {
 
 export interface CaptionSnapshot {
   readonly rows: readonly Caption[];
+  readonly audioProgressReported?: true;
   readonly gaps: number;
   readonly lastGap?: string;
   readonly dropped: number;
@@ -35,6 +36,7 @@ const HISTORY_CAPACITY = { standard: 120, live: 600 } as const;
 
 export class CaptionHistory {
   private readonly rows: Caption[] = [];
+  private audioProgressReported = false;
   private gaps = 0;
   private lastGap: string | undefined;
   private dropped = 0;
@@ -116,6 +118,12 @@ export class CaptionHistory {
     }
   }
 
+  recordAudioProgress(processedMs: number): boolean {
+    if (this.audioProgressReported || processedMs <= 0) return false;
+    this.audioProgressReported = true;
+    return true;
+  }
+
   gap(detail: string): void {
     this.gaps += 1;
     this.lastGap = detail;
@@ -141,6 +149,7 @@ export class CaptionHistory {
   snapshot(): CaptionSnapshot {
     return {
       rows: [...this.rows],
+      ...(this.audioProgressReported ? { audioProgressReported: true } : {}),
       gaps: this.gaps,
       dropped: this.dropped,
       ...(this.highestEvictedFinalSequence < 0
