@@ -20,6 +20,43 @@ export function StartupMessage(properties: {
   );
 }
 
+export function awaitFrameCommit(
+  committed: Promise<void>,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<Result<void, AppError>> {
+  if (signal?.aborted === true) {
+    return Promise.resolve(err(appError("CANCELLED", "ink smoke cancelled")));
+  }
+  return new Promise<Result<void, AppError>>((resolve) => {
+    let settled = false;
+    const onAbort = (): void => {
+      settle(err(appError("CANCELLED", "ink smoke cancelled")));
+    };
+    const timer = setTimeout(() => {
+      settle(err(appError("INTERNAL", "ink smoke frame did not commit within its bound")));
+    }, timeoutMs);
+    const settle = (result: Result<void, AppError>): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(result);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    void committed.then(
+      () => {
+        settle(ok(undefined));
+      },
+      (thrown: unknown) => {
+        settle(err(toAppError(thrown, "ink smoke frame commit failed")));
+      },
+    );
+  });
+}
+
 export interface InkSmokeOptions {
   readonly version: string;
   readonly sessionId: string;
