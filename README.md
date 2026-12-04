@@ -257,10 +257,12 @@ after capture ends. WAV sessions retain up to 120 captions.
 
 D toggles diagnostics without changing selection or language. The display
 identifies clipped diagnostic detail. A session started without `--translate`
-shows `source only` and reports source issues such as audio gaps. In a live
-capture session, S stops audio and lets pending transcription and translation
-finish before opening review. Q stops an active session or exits completed
-review. Ctrl-C cancels.
+shows `source only` and reports source issues such as audio gaps. When a live
+session has no captions, the terminal shows whether the speech provider has
+reported processing any audio. The report confirms processing progress only.
+In a live capture session, S stops audio and lets pending transcription and
+translation finish before opening review. Q stops an active session or exits
+completed review. Ctrl-C cancels.
 History and diagnostics stay available in completed review. In live-session
 History after capture ends, press /, type a phrase, and press Enter. Search
 opens the latest match in a final source caption or committed translation.

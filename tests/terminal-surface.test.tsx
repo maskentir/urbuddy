@@ -298,8 +298,9 @@ describe("production terminal surface", () => {
 
   test("accepts q in the search phrase and keeps cancellation available", async () => {
     const viewport = { columns: 48, rows: 8 };
-    const snapshot = makeSnapshot([], { status: "completed" });
-    const history = makeState(snapshot, { liveCapture: true, history: true });
+    const selected = row("one", "QA", { state: "unavailable" });
+    const snapshot = makeSnapshot([selected], { status: "completed" });
+    const history = makeState(snapshot, { liveCapture: true, selectedId: selected.id });
     const actions = vi.fn();
     const ui = renderInteractive(
       createTerminalFrame(
@@ -462,6 +463,34 @@ describe("production terminal surface", () => {
       const view = render(makeState(makeSnapshot([], { status })), VIEWPORTS[1] as View);
       expect(view.lines.join("\n")).toContain(label);
     }
+  });
+
+  test.each([false, true])("diagnoses a live session without captions in History=%s", (history) => {
+    const viewport = { columns: 48, rows: 8, lines: [] };
+    const state = makeState(
+      makeSnapshot([], { gaps: 1, lastGap: "capture gap", status: "running" }),
+      {
+        history,
+        liveCapture: true,
+        diagnostics: true,
+        notices: [{ full: "Synthetic audio disclosure", compact: "Synthetic audio" }],
+      },
+    );
+    const awaiting = render(state, viewport).lines.join("\n");
+    expect(awaiting).toContain("Waiting for captions");
+    expect(awaiting).toContain("No provider audio progress reported");
+    expect(awaiting).toContain("q stop");
+
+    const review = render(
+      {
+        ...state,
+        snapshot: { ...state.snapshot, audioProgressReported: true, status: "completed" },
+      },
+      viewport,
+    ).lines.join("\n");
+    expect(review).toContain("Session ended without captions");
+    expect(review).toContain("Provider reported audio processed");
+    expect(review).toContain("q exit");
   });
 
   test("shows relative receipt timestamps rather than provider audio time", () => {

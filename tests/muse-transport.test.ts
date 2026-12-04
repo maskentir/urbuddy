@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,8 +17,8 @@ import type { CaptureSource, SourceItem } from "@modules/perception/audio";
 import { runTranscription, type TranscriptEvent } from "@modules/perception/speech";
 import { createTranscribePort } from "@presentation/transcribe";
 import { ok } from "neverthrow";
-import { afterEach, describe, expect, it } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocket, WebSocketServer } from "ws";
 
 interface ServerScript {
   onConnection(socket: WebSocket, index: number, server: TestServer): void;
@@ -112,26 +113,6 @@ function fakeSource(frames = 4): CaptureSource {
     async stop(): Promise<void> {},
     async dispose() {
       return ok(undefined);
-    },
-  };
-}
-
-function pacedSource(frames: number, gapMs: number): CaptureSource {
-  const base = fakeSource(frames);
-  return {
-    async *items(signal: AbortSignal): AsyncIterable<SourceItem> {
-      for await (const item of base.items(signal)) {
-        yield item;
-        if (item.type === "audio") {
-          await new Promise<void>((resolve) => setTimeout(resolve, gapMs));
-        }
-      }
-    },
-    async stop(): Promise<void> {
-      await base.stop();
-    },
-    async dispose() {
-      return base.dispose();
     },
   };
 }
@@ -352,19 +333,52 @@ describe("Muse transport (local server)", () => {
       maxReconnects: 2,
     });
     const events: TranscriptEvent[] = [];
-    const outcome = await runTranscription({
-      source: pacedSource(20, 25),
-      provider,
-      signal: new AbortController().signal,
-      mode: "endpointing",
-      keywords: [],
-      onEvent: async (event) => {
-        events.push(event);
-      },
+    const closing = Promise.withResolvers<void>();
+    const close = WebSocket.prototype.close;
+    const observeClose = vi.spyOn(WebSocket.prototype, "close").mockImplementation(function (
+      this: WebSocket,
+      code,
+      data,
+    ) {
+      close.call(this, code, data);
+      if (this !== server?.sockets[0] && code === 1011) closing.resolve();
     });
-    expect(server.connections).toBe(2);
-    expect(events.some((e) => e.type === "discontinuity")).toBe(true);
-    expect(outcome.isOk() ? outcome.value.finals : -1).toBe(1);
+    const base = fakeSource();
+    const source: CaptureSource = {
+      ...base,
+      async *items(signal) {
+        for await (const item of base.items(signal)) {
+          yield item;
+          if (item.type === "audio" && item.chunk.seq === 1) {
+            const aborted = Promise.withResolvers<void>();
+            const listener = addAbortListener(signal, () => aborted.resolve());
+            try {
+              await Promise.race([closing.promise, aborted.promise]);
+            } finally {
+              listener[Symbol.dispose]();
+            }
+          }
+        }
+      },
+    };
+    try {
+      const outcome = await runTranscription({
+        source,
+        provider,
+        signal: AbortSignal.timeout(2_000),
+        mode: "endpointing",
+        keywords: [],
+        onEvent: async (event) => {
+          events.push(event);
+        },
+      });
+      expect(outcome.isOk() ? undefined : outcome.error).toBeUndefined();
+      expect(server.connections).toBe(2);
+      expect(events.some((e) => e.type === "discontinuity")).toBe(true);
+      expect(outcome.isOk() ? outcome.value.finals : -1).toBe(1);
+    } finally {
+      observeClose.mockRestore();
+    }
   });
 
   it("requires a credential before connecting", async () => {

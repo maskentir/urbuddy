@@ -415,7 +415,12 @@ export function createTranscribePort(deps: TranscribeDeps): TranscribePort {
         source = spawned.value;
       }
       const onEvent = async (event: TranscriptEvent): Promise<void> => {
-        if (signal.aborted || event.type === "progress") return;
+        if (signal.aborted) return;
+        if (event.type === "progress") {
+          if (finishInput !== undefined && captions?.recordAudioProgress(event.audioProcessedMs))
+            refresh();
+          return;
+        }
         if (event.type === "discontinuity") {
           scheduler?.consume(event);
           captions?.gap(`${event.reason}: ${event.detail}`);

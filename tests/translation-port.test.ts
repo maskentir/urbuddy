@@ -367,6 +367,58 @@ describe("transcribe port with translation", () => {
   });
 });
 
+it.each([false, true])(
+  "reports audio progress in empty live review only for positive values (%s)",
+  async (reported) => {
+    const snapshots: CaptionSnapshot[] = [];
+    const port = createTranscribePort({
+      clock: { now: () => 0, isoNow: () => "" },
+      loopbackEndpoint: false,
+      translationLoopbackEndpoint: false,
+      spawnCapture: () => ok(wavSource()),
+      createProvider: () =>
+        ok(
+          fakeSpeech([
+            { type: "progress", audioProcessedMs: 0 },
+            { type: "progress", audioProcessedMs: reported ? 20 : 0 },
+            { type: "progress", audioProcessedMs: reported ? 40 : 0 },
+          ]),
+        ),
+      openTerminal: (_state, stop) => ({
+        update: (snapshot) => {
+          snapshots.push(snapshot);
+          if (snapshot.status === "completed") stop();
+        },
+        close: async () => {},
+      }),
+    });
+    const outcome = await port({
+      mode: "endpointing",
+      keywords: [],
+      json: false,
+      translate: false,
+      interactive: true,
+      signal: new AbortController().signal,
+      output: { out: async () => {}, errLine: async () => {} },
+    });
+    expect(outcome.isOk()).toBe(true);
+    const firstReport = snapshots.findIndex((snapshot) => snapshot.audioProgressReported === true);
+    if (reported) {
+      expect(firstReport).toBeGreaterThan(0);
+      expect(snapshots.slice(firstReport).every((snapshot) => snapshot.audioProgressReported)).toBe(
+        true,
+      );
+    } else {
+      expect(firstReport).toBe(-1);
+    }
+    expect(snapshots.at(-1)).toMatchObject({
+      status: "completed",
+      rows: [],
+      ...(reported ? { audioProgressReported: true } : {}),
+    });
+  },
+);
+
 it("projects a capture gap and restarts translation context at the discontinuity", async () => {
   const firstCaption = Promise.withResolvers<void>();
   const gapVisible = Promise.withResolvers<void>();
