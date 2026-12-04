@@ -630,6 +630,49 @@ describe("production terminal surface", () => {
     expect(output).toContain("+1:05");
   });
 
+  test("opens readable diagnostics in a compact completed live review", async () => {
+    const viewport = { columns: 48, rows: 8 };
+    const selected = row("one", "Selected caption", { state: "unavailable" });
+    const snapshot = makeSnapshot([selected], {
+      status: "completed",
+      gaps: 2,
+      dropped: 3,
+      lastGap: "capture gap from sample 48000 to sample 96000",
+      detail: "Final: 1 · Partial: 0 " + "drain diagnostic ".repeat(14) + "End of diagnostics",
+    });
+    const state = makeState(snapshot, {
+      liveCapture: true,
+      selectedId: selected.id,
+      reviewDiagnostics: true,
+    });
+    const actions = vi.fn();
+    const ui = renderInteractive(createTerminalFrame(state, viewport, actions));
+    try {
+      expect(ui.lastFrame()).toContain("Completed Review · Diagnostics");
+      expect(ui.lastFrame()).toContain("2 source gaps · 3 history rows expired");
+      expect(ui.lastFrame()).toContain("1 untranslated");
+      expect(ui.lastFrame()).toContain("capture gap from sample 48000 to sample 96000");
+      expect(ui.lastFrame()).toContain("Final: 1 · Partial: 0");
+      expect(ui.lastFrame()).toContain("q exit");
+      expect(ui.lastFrame()).not.toContain("End of diagnostics");
+      ui.stdin.write("\u001b[6~");
+      await vi.waitFor(() => expect(ui.lastFrame()).toContain("Lines 5-9/10"));
+      ui.stdin.write("\u001b[6~");
+      await vi.waitFor(() => expect(ui.lastFrame()).toMatch(/End\s+of diagnostics/));
+      expect(ui.lastFrame()).toContain("q exit");
+      ui.stdin.write("h");
+      ui.stdin.write("\u001b");
+      await vi.waitFor(() => expect(actions.mock.calls).toEqual([["diagnostics"]]));
+      ui.rerender(createTerminalFrame(state, { columns: 32, rows: 4 }, actions));
+      ui.stdin.write("\u001b");
+      await vi.waitFor(() =>
+        expect(actions.mock.calls).toEqual([["diagnostics"], ["diagnostics"]]),
+      );
+    } finally {
+      ui.unmount();
+    }
+  });
+
   test("renders diagnostics and the expired history marker honestly", () => {
     const view = render(
       makeState(
