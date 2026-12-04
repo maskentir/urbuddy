@@ -177,6 +177,15 @@ describe("ink smoke", () => {
       expect(result.error.code).toBe("CANCELLED");
     }
   });
+
+  it("announces the committed frame on stderr", async () => {
+    const deps = testDeps();
+    const captured = capture();
+    const program = createProgram(deps, captured.output);
+    await program.parseAsync(["node", "urbuddy", "--ink-smoke", "--ink-dwell-ms", "10"]);
+    expect(captured.errors).toContain("ink smoke frame committed");
+    expect(captured.lines).toContain(`ink smoke ok (session ${deps.sessionId})`);
+  });
 });
 
 describe("doctor checks", () => {
