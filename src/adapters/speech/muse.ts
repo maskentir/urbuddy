@@ -709,7 +709,11 @@ class MuseSession implements SpeechSession {
       if (remaining <= 0) {
         return err(appError("RESOURCE_ACQUIRE_FAILED", "speech connection is not open"));
       }
-      await Promise.race([this.epochGate, this.rejectedAfter(remaining, this.combined)]).catch(
+      const transition = socket === undefined ? this.epochGate : this.closeObserved.get(socket);
+      if (transition === undefined) {
+        return err(appError("INTERNAL", "speech socket has no close observer"));
+      }
+      await Promise.race([transition, this.rejectedAfter(remaining, this.combined)]).catch(
         () => undefined,
       );
     }
