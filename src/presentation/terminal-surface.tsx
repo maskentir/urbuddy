@@ -1184,6 +1184,7 @@ function TerminalApp({
             hints={[
               ["Enter", "find"],
               ["Esc", "cancel"],
+              ["Ctrl-C", "exit"],
             ]}
           />
         </Box>

@@ -296,6 +296,38 @@ describe("production terminal surface", () => {
     }
   });
 
+  test("accepts q in the search phrase and keeps cancellation available", async () => {
+    const viewport = { columns: 48, rows: 8 };
+    const snapshot = makeSnapshot([], { status: "completed" });
+    const history = makeState(snapshot, { liveCapture: true, history: true });
+    const actions = vi.fn();
+    const ui = renderInteractive(
+      createTerminalFrame(
+        { ...history, historySearch: { query: "", status: "editing" } },
+        viewport,
+        actions,
+      ),
+    );
+    try {
+      expect(ui.lastFrame()).toContain("Ctrl-C exit");
+      ui.stdin.write("q");
+      ui.stdin.write("\u0003");
+      await vi.waitFor(() =>
+        expect(actions.mock.calls).toEqual([
+          [{ type: "history-search-input", text: "q" }],
+          ["cancel"],
+        ]),
+      );
+      ui.stdin.write("\u001b");
+      await vi.waitFor(() => expect(actions).toHaveBeenLastCalledWith("history-search-cancel"));
+      ui.rerender(createTerminalFrame(history, viewport, actions));
+      ui.stdin.write("q");
+      await vi.waitFor(() => expect(actions).toHaveBeenLastCalledWith("stop"));
+    } finally {
+      ui.unmount();
+    }
+  });
+
   test("keeps search and exit controls visible in compact completed History", () => {
     const selected = row("one", "Opening", { state: "unavailable" });
     const snapshot = makeSnapshot([selected], { status: "completed" });
