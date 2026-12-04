@@ -53,9 +53,11 @@ export interface TerminalRespond {
 export interface TerminalState {
   readonly liveCapture?: boolean;
   readonly historySearch?:
+    | { readonly query: string; readonly status: "ready" }
     | {
         readonly query: string;
-        readonly status: "editing" | "no-match" | "ready";
+        readonly status: "editing" | "no-match";
+        readonly previousQuery?: string | undefined;
       }
     | undefined;
   readonly respond?: TerminalRespond;

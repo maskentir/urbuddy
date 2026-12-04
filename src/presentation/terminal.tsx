@@ -292,14 +292,23 @@ export function openTerminal(
   const onHistorySearch = (action: TerminalAction): boolean => {
     const search = state.historySearch;
     if (action === "history-search") {
-      state = { ...state, historySearch: { query: search?.query ?? "", status: "editing" } };
+      const previousQuery = search?.status === "ready" ? search.query : undefined;
+      state = { ...state, historySearch: { query: "", status: "editing", previousQuery } };
       return true;
     }
     if (search === undefined) return false;
     switch (action) {
-      case "history-search-cancel":
-        state = { ...state, historySearch: undefined };
+      case "history-search-cancel": {
+        if (search.status === "ready") return false;
+        state = {
+          ...state,
+          historySearch:
+            search.previousQuery === undefined
+              ? undefined
+              : { query: search.previousQuery, status: "ready" },
+        };
         return true;
+      }
       case "history-search-older":
       case "history-search-newer":
       case "history-search-submit": {
@@ -308,7 +317,7 @@ export function openTerminal(
         const match = findHistoryMatch(state.snapshot.rows, search.query, selectedId, direction);
         state =
           match === undefined
-            ? { ...state, historySearch: { query: search.query, status: "no-match" } }
+            ? { ...state, historySearch: { ...search, status: "no-match" } }
             : {
                 ...state,
                 selectedId: match.id,
@@ -322,7 +331,11 @@ export function openTerminal(
         const last = Array.from(searchGraphemes.segment(search.query)).at(-1);
         state = {
           ...state,
-          historySearch: { query: search.query.slice(0, last?.index ?? 0), status: "editing" },
+          historySearch: {
+            ...search,
+            query: search.query.slice(0, last?.index ?? 0),
+            status: "editing",
+          },
         };
         return true;
       }
@@ -331,7 +344,7 @@ export function openTerminal(
         const query = Array.from(search.query + historySearchText(action.text))
           .slice(0, 120)
           .join("");
-        state = { ...state, historySearch: { query, status: "editing" } };
+        state = { ...state, historySearch: { ...search, query, status: "editing" } };
         return true;
     }
   };

@@ -268,9 +268,10 @@ History and diagnostics stay available in completed review. In live-session
 History after capture ends, press /, type a phrase, and press Enter. Search
 opens the latest match in a final source caption or committed translation.
 Press N for older matches or P for newer matches. Both directions wrap at
-the ends of the results. Esc closes the search prompt. While editing, Q
-enters text and Ctrl-C exits the session. Search runs locally over retained
-captions. Plain-text and JSON modes exit when work finishes.
+the ends of the results. Press / again to start a fresh phrase. Esc cancels
+the draft and restores navigation through the last successful search. While
+editing, Q enters text and Ctrl-C exits the session. Search runs locally
+over retained captions. Plain-text and JSON modes exit when work finishes.
 
 The supported minimum is 48 × 8. Smaller terminals show a resize prompt
 and keep Q and Ctrl-C active. On resize the app retains the selected
