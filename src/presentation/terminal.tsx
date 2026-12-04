@@ -16,6 +16,7 @@ import {
 import { render } from "ink";
 import type { JSX } from "react";
 
+import { findHistoryMatch, historySearchText } from "./terminal-history-search.js";
 import {
   canMarkLastUnderstood,
   createCaptionRowMeasure,
@@ -26,6 +27,8 @@ import {
   type TerminalRespond,
   type TerminalUnderstand,
 } from "./terminal-surface.js";
+
+const searchGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export type { Disclosure, TerminalState } from "./terminal-surface.js";
 
@@ -286,8 +289,53 @@ export function openTerminal(
     }
   };
 
+  const onHistorySearch = (action: TerminalAction): boolean => {
+    const search = state.historySearch;
+    if (action === "history-search") {
+      state = { ...state, historySearch: { query: search?.query ?? "", status: "editing" } };
+      return true;
+    }
+    if (search === undefined) return false;
+    switch (action) {
+      case "history-search-cancel":
+        state = { ...state, historySearch: undefined };
+        return true;
+      case "history-search-next":
+      case "history-search-submit": {
+        const beforeId = action === "history-search-next" ? state.selectedId : undefined;
+        const match = findHistoryMatch(state.snapshot.rows, search.query, beforeId);
+        state =
+          match === undefined
+            ? { ...state, historySearch: { query: search.query, status: "no-match" } }
+            : {
+                ...state,
+                selectedId: match.id,
+                original: match.original,
+                expired: false,
+                historySearch: { query: search.query, status: "ready" },
+              };
+        return true;
+      }
+      case "history-search-backspace": {
+        const last = Array.from(searchGraphemes.segment(search.query)).at(-1);
+        state = {
+          ...state,
+          historySearch: { query: search.query.slice(0, last?.index ?? 0), status: "editing" },
+        };
+        return true;
+      }
+      default:
+        if (typeof action !== "object") return false;
+        const query = Array.from(search.query + historySearchText(action.text))
+          .slice(0, 120)
+          .join("");
+        state = { ...state, historySearch: { query, status: "editing" } };
+        return true;
+    }
+  };
+
   const onAction = (action: TerminalAction): void => {
-    if (onRespond(action) || onUnderstand(action) || onCatchUp(action)) {
+    if (onHistorySearch(action) || onRespond(action) || onUnderstand(action) || onCatchUp(action)) {
       repaint();
       return;
     }
@@ -303,7 +351,13 @@ export function openTerminal(
     if (action === "cancel") cancel();
     if (action === "finish") finish?.();
     if (action === "live")
-      state = { ...state, history: false, selectedId: undefined, expired: false };
+      state = {
+        ...state,
+        history: false,
+        selectedId: undefined,
+        expired: false,
+        historySearch: undefined,
+      };
     if (action === "original") state = { ...state, original: !state.original };
     if (action === "diagnostics") state = { ...state, diagnostics: !state.diagnostics };
     if (action === "history")

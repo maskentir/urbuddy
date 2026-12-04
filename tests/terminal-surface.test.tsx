@@ -263,6 +263,85 @@ describe("production terminal surface", () => {
     }
   });
 
+  test("opens caption search only in completed live History", async () => {
+    const viewport = { columns: 48, rows: 8 };
+    const selected = row("one", "Opening", { state: "unavailable" });
+    const snapshot = makeSnapshot([selected]);
+    const actions = vi.fn();
+    const ui = renderInteractive(
+      createTerminalFrame(
+        makeState(snapshot, { liveCapture: true, selectedId: selected.id }),
+        viewport,
+        actions,
+      ),
+    );
+    try {
+      ui.stdin.write("/");
+      ui.stdin.write("h");
+      await vi.waitFor(() => expect(actions.mock.calls).toEqual([["history"]]));
+      ui.rerender(
+        createTerminalFrame(
+          makeState(
+            { ...snapshot, status: "completed" },
+            { liveCapture: true, selectedId: selected.id },
+          ),
+          viewport,
+          actions,
+        ),
+      );
+      ui.stdin.write("/");
+      await vi.waitFor(() => expect(actions.mock.calls).toEqual([["history"], ["history-search"]]));
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  test("accepts q in the search phrase and keeps cancellation available", async () => {
+    const viewport = { columns: 48, rows: 8 };
+    const snapshot = makeSnapshot([], { status: "completed" });
+    const history = makeState(snapshot, { liveCapture: true, history: true });
+    const actions = vi.fn();
+    const ui = renderInteractive(
+      createTerminalFrame(
+        { ...history, historySearch: { query: "", status: "editing" } },
+        viewport,
+        actions,
+      ),
+    );
+    try {
+      expect(ui.lastFrame()).toContain("Ctrl-C exit");
+      ui.stdin.write("q");
+      ui.stdin.write("\u0003");
+      await vi.waitFor(() =>
+        expect(actions.mock.calls).toEqual([
+          [{ type: "history-search-input", text: "q" }],
+          ["cancel"],
+        ]),
+      );
+      ui.stdin.write("\u001b");
+      await vi.waitFor(() => expect(actions).toHaveBeenLastCalledWith("history-search-cancel"));
+      ui.rerender(createTerminalFrame(history, viewport, actions));
+      ui.stdin.write("q");
+      await vi.waitFor(() => expect(actions).toHaveBeenLastCalledWith("stop"));
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  test("keeps search and exit controls visible in compact completed History", () => {
+    const selected = row("one", "Opening", { state: "unavailable" });
+    const snapshot = makeSnapshot([selected], { status: "completed" });
+    const view = render(
+      makeState(snapshot, {
+        liveCapture: true,
+        selectedId: selected.id,
+        historySearch: { query: "Opening", status: "ready" },
+      }),
+      { columns: 48, rows: 8, lines: [] },
+    );
+    expect(view.lines.join(" ")).toContain("/ find · N older · Esc live · D diag · q exit");
+  });
+
   test("uses a real smaller viewport with exit controls", () => {
     const view = render(makeState(makeSnapshot([])), { columns: 24, rows: 3, lines: [] });
     expect(view.lines.join(" ")).toMatch(/terminal too small.*q/i);
