@@ -245,9 +245,10 @@ Committed translation is the primary track. The source stays visible when
 translation is pending, unavailable, or failed.
 
 Press H for History. It opens the latest retained caption at line 1 or
-shows an empty state. Up and Down select captions and stop at the retained
-history boundaries. Page Up and Page Down move through the selected text.
-The line range follows the text directly. O switches language tracks and
+shows an empty state. History labels unfinished captions as partial, even
+after capture ends. Up and Down select captions within the retained history.
+Page Up and Page Down move through the selected text. The line range
+follows the text directly. O switches language tracks and
 resets the page. New speech and translation updates preserve selection.
 Expired selections are marked, and the arrow keys select available
 history. Esc returns to Live in one action. History is bounded and kept in

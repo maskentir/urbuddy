@@ -347,6 +347,7 @@ function HistoryView({
         <Text color={CYAN}>
           {evidenceLabel ?? `History · ${position}`} · {track.label}
         </Text>
+        {row.final ? undefined : <Text color={AMBER}> · partial</Text>}
         {marker === undefined ? (
           <Text dimColor> · {elapsed(row.atMs)}</Text>
         ) : (
