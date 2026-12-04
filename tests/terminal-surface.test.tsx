@@ -225,7 +225,7 @@ describe("production terminal surface", () => {
     }
   });
 
-  test.each([48, 60, 64])(
+  test.each([48, 60, 62, 63, 64])(
     "keeps finish and stop visible in active live History at %i × 8",
     (columns) => {
       const caption = row("one", "Open the review.", {
@@ -245,6 +245,7 @@ describe("production terminal surface", () => {
       expect(output).toContain("Esc live");
       expect(output).toContain("S finish");
       expect(output).toContain("q stop");
+      if (columns >= 63) expect(output).toContain("PgUp/Dn");
     },
   );
 

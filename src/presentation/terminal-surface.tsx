@@ -18,6 +18,7 @@ const CYAN = "#74C7EC";
 const AMBER = "#DFA43A";
 const RED = "#E2686F";
 const MAX_COLUMN = 96;
+const FULL_LIVE_HISTORY_HINTS_WIDTH = 63;
 const GUTTER = 8;
 
 interface TerminalTranslation {
@@ -772,11 +773,12 @@ function SessionControls({
       />
     );
   }
-  const singleLineLiveHistory = !layout.splitControls && finishHint.length > 0;
+  const condenseLiveHistory =
+    !layout.splitControls && finishHint.length > 0 && layout.width < FULL_LIVE_HISTORY_HINTS_WIDTH;
   const global: readonly ControlHint[] = [
     ...searchHints,
     ["Esc", "live"],
-    ["D", singleLineLiveHistory && compact ? "" : diagnostics],
+    ["D", condenseLiveHistory && compact ? "" : diagnostics],
     ...finishHint,
     ["q", exitLabel],
   ];
@@ -785,7 +787,7 @@ function SessionControls({
       <KeyboardHints
         hints={[
           ["↑↓", ""],
-          [singleLineLiveHistory ? "Pg" : "PgUp/Dn", ""],
+          [condenseLiveHistory ? "Pg" : "PgUp/Dn", ""],
           ["O", ""],
           ...(state.understand === undefined ? [] : ([["U", ""]] as const)),
           ...global,
