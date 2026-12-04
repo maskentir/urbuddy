@@ -354,7 +354,11 @@ describe("production terminal surface", () => {
             {
               liveCapture: true,
               selectedId: selected.id,
-              historySearch: { query: "Opening", status: "ready" },
+              historySearch: {
+                query: "Opening",
+                status: "ready",
+                matches: [{ id: selected.id, original: true, rowIndex: 0 }],
+              },
             },
           ),
           viewport,
@@ -412,11 +416,47 @@ describe("production terminal surface", () => {
       makeState(snapshot, {
         liveCapture: true,
         selectedId: selected.id,
-        historySearch: { query: "Opening", status: "ready" },
+        historySearch: {
+          query: "Opening",
+          status: "ready",
+          matches: [{ id: selected.id, original: true, rowIndex: 0 }],
+        },
       }),
       { columns, rows: 8, lines: [] },
     );
     expect(view.lines.join(" ")).toContain(controls);
+  });
+
+  test("shows a match position only on the matching caption and track", () => {
+    const older = row("older", "Setup instructions", { state: "unavailable" });
+    const other = row("other", "An unrelated caption", { state: "unavailable" });
+    const newer = row("newer", "Prepare the room", {
+      state: "committed",
+      text: "Setup ruangan.",
+      uncertain: false,
+    });
+    const snapshot = makeSnapshot([older, other, newer], { status: "completed" });
+    const viewport = { columns: 48, rows: 8, lines: [] };
+    const state = makeState(snapshot, {
+      liveCapture: true,
+      selectedId: older.id,
+      original: true,
+      historySearch: {
+        status: "ready",
+        query: "setup",
+        matches: [
+          { id: newer.id, original: false, rowIndex: 2 },
+          { id: older.id, original: true, rowIndex: 0 },
+        ],
+      },
+    });
+    expect(render(state, viewport).lines.join(" ")).toContain("Match · 2/2 · original");
+    const manuallySelected = { ...state, selectedId: other.id };
+    expect(render(manuallySelected, viewport).lines.join(" ")).toContain(
+      "History · 2/3 · original",
+    );
+    const alternateTrack = { ...state, selectedId: newer.id };
+    expect(render(alternateTrack, viewport).lines.join(" ")).toContain("History · 3/3 · original");
   });
 
   test("uses a real smaller viewport with exit controls", () => {

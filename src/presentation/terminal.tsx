@@ -16,7 +16,11 @@ import {
 import { render } from "ink";
 import type { JSX } from "react";
 
-import { findHistoryMatch, historySearchText } from "./terminal-history-search.js";
+import {
+  findHistoryMatches,
+  historySearchText,
+  navigateHistoryMatches,
+} from "./terminal-history-search.js";
 import {
   canMarkLastUnderstood,
   createCaptionRowMeasure,
@@ -292,29 +296,31 @@ export function openTerminal(
   const onHistorySearch = (action: TerminalAction): boolean => {
     const search = state.historySearch;
     if (action === "history-search") {
-      const previousQuery = search?.status === "ready" ? search.query : undefined;
-      state = { ...state, historySearch: { query: "", status: "editing", previousQuery } };
+      const previous = search?.status === "ready" ? search : undefined;
+      state = { ...state, historySearch: { query: "", status: "editing", previous } };
       return true;
     }
     if (search === undefined) return false;
     switch (action) {
       case "history-search-cancel": {
         if (search.status === "ready") return false;
-        state = {
-          ...state,
-          historySearch:
-            search.previousQuery === undefined
-              ? undefined
-              : { query: search.previousQuery, status: "ready" },
-        };
+        state = { ...state, historySearch: search.previous };
         return true;
       }
       case "history-search-older":
       case "history-search-newer":
       case "history-search-submit": {
-        const selectedId = action === "history-search-submit" ? undefined : state.selectedId;
+        const submitting = action === "history-search-submit";
+        if (submitting === (search.status === "ready")) return false;
+        const matches =
+          search.status === "ready"
+            ? search.matches
+            : findHistoryMatches(state.snapshot.rows, search.query);
+        const selectedIndex = submitting
+          ? -1
+          : state.snapshot.rows.findIndex((row) => row.id === state.selectedId);
         const direction = action === "history-search-newer" ? "newer" : "older";
-        const match = findHistoryMatch(state.snapshot.rows, search.query, selectedId, direction);
+        const match = navigateHistoryMatches(matches, selectedIndex, direction);
         state =
           match === undefined
             ? { ...state, historySearch: { ...search, status: "no-match" } }
@@ -323,7 +329,7 @@ export function openTerminal(
                 selectedId: match.id,
                 original: match.original,
                 expired: false,
-                historySearch: { query: search.query, status: "ready" },
+                historySearch: { query: search.query, status: "ready", matches },
               };
         return true;
       }

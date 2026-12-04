@@ -1,5 +1,5 @@
 import type { Caption } from "@modules/session/captions";
-import { findHistoryMatch } from "@presentation/terminal-history-search";
+import { findHistoryMatches, navigateHistoryMatches } from "@presentation/terminal-history-search";
 import { expect, test } from "vitest";
 
 const rows: readonly Caption[] = [
@@ -29,15 +29,15 @@ const rows: readonly Caption[] = [
   },
 ];
 
-test("finds the latest source or committed translation and cycles toward earlier results", () => {
-  const first = findHistoryMatch(rows, "  STAGING  gate ");
-  expect(first).toEqual({ id: "translated", original: false });
-  const next = findHistoryMatch(rows, "staging gate", first?.id);
-  expect(next).toEqual({ id: "earlier", original: true });
-  expect(findHistoryMatch(rows, "staging gate", next?.id)).toEqual(first);
+test("orders matching final captions newest first and records the matching track", () => {
+  const matches = findHistoryMatches(rows, "  STAGING  gate ");
+  expect(matches).toEqual([
+    { id: "translated", original: false, rowIndex: 1 },
+    { id: "earlier", original: true, rowIndex: 0 },
+  ]);
 });
 
-test("moves toward newer matches and wraps to the oldest one", () => {
+test("navigates both directions from matching and unrelated rows with wraparound", () => {
   const searchRows: readonly Caption[] = [
     ...rows,
     {
@@ -49,17 +49,15 @@ test("moves toward newer matches and wraps to the oldest one", () => {
       translation: { state: "unavailable" },
     },
   ];
-  expect(findHistoryMatch(searchRows, "staging gate", "translated", "newer")).toEqual({
-    id: "latest",
-    original: true,
-  });
-  expect(findHistoryMatch(searchRows, "staging gate", "latest", "newer")).toEqual({
-    id: "earlier",
-    original: true,
-  });
+  const matches = findHistoryMatches(searchRows, "staging gate");
+  expect(navigateHistoryMatches(matches, -1, "older")?.id).toBe("latest");
+  expect(navigateHistoryMatches(matches, 2, "older")?.id).toBe("translated");
+  expect(navigateHistoryMatches(matches, 2, "newer")?.id).toBe("latest");
+  expect(navigateHistoryMatches(matches, 0, "older")?.id).toBe("latest");
+  expect(navigateHistoryMatches(matches, 3, "newer")?.id).toBe("earlier");
 });
 
-test("does not select a row for an empty or unmatched query", () => {
-  expect(findHistoryMatch(rows, "   ")).toBeUndefined();
-  expect(findHistoryMatch(rows, "production gate")).toBeUndefined();
+test("returns no matches for an empty or unmatched query", () => {
+  expect(findHistoryMatches(rows, "   ")).toEqual([]);
+  expect(findHistoryMatches(rows, "production gate")).toEqual([]);
 });

@@ -11,6 +11,7 @@ import { stripFormatting } from "@platform/output";
 import { Box, Text, renderToString, useInput, usePaste, useStdin, type Key } from "ink";
 import { useState, type JSX } from "react";
 
+import type { HistoryMatch } from "./terminal-history-search.js";
 import { ScrollViewport } from "./terminal-scroll.js";
 
 const MINT = "#7EE2C0";
@@ -50,14 +51,20 @@ export interface TerminalRespond {
   readonly citation: number | undefined;
 }
 
+interface HistorySearchResults {
+  readonly query: string;
+  readonly status: "ready";
+  readonly matches: readonly HistoryMatch[];
+}
+
 export interface TerminalState {
   readonly liveCapture?: boolean;
   readonly historySearch?:
-    | { readonly query: string; readonly status: "ready" }
+    | HistorySearchResults
     | {
         readonly query: string;
         readonly status: "editing" | "no-match";
-        readonly previousQuery?: string | undefined;
+        readonly previous?: HistorySearchResults | undefined;
       }
     | undefined;
   readonly respond?: TerminalRespond;
@@ -331,7 +338,7 @@ function HistoryView({
   width,
   rows,
   lineCount,
-  position,
+  heading,
   evidenceLabel,
 }: {
   readonly row: Caption;
@@ -339,7 +346,7 @@ function HistoryView({
   readonly width: number;
   readonly rows: number;
   readonly lineCount: number;
-  readonly position: string;
+  readonly heading: string;
   readonly evidenceLabel: string | undefined;
 }): JSX.Element {
   const [offset, setOffset] = useState(0);
@@ -348,7 +355,7 @@ function HistoryView({
     <>
       <Text wrap="truncate-end">
         <Text color={CYAN}>
-          {evidenceLabel ?? `History · ${position}`} · {track.label}
+          {evidenceLabel ?? heading} · {track.label}
         </Text>
         {row.final ? undefined : <Text color={AMBER}> · partial</Text>}
         {marker === undefined ? (
@@ -500,6 +507,14 @@ function planLayout(
 
   const track =
     selected === undefined ? undefined : captionTrack(selected, state.original || inspecting);
+  const matches = state.historySearch?.status === "ready" ? state.historySearch.matches : [];
+  const matchIndex = matches.findIndex(
+    (match) => match.id === selected?.id && match.original === (track?.label === "original"),
+  );
+  const heading =
+    matchIndex < 0
+      ? `History · ${selectedIndex + 1}/${snapshot.rows.length}`
+      : `Match · ${matchIndex + 1}/${matches.length}`;
   const settled = snapshot.rows.filter((row) => row.final);
   const liveRows = latest?.final === false ? [...settled, latest] : settled;
   return {
@@ -535,7 +550,7 @@ function planLayout(
             row: selected,
             track,
             lineCount: measureCaption(selected, track.text, textWidth),
-            position: `${selectedIndex + 1}/${snapshot.rows.length}`,
+            heading,
           }
         : undefined,
     conversation:

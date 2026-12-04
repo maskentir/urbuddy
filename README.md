@@ -267,6 +267,7 @@ completed review. Ctrl-C cancels.
 History and diagnostics stay available in completed review. In live-session
 History after capture ends, press /, type a phrase, and press Enter. Search
 opens the latest match in a final source caption or committed translation.
+The Match heading shows your position in the results, newest first.
 Press N for older matches or P for newer matches. Both directions wrap at
 the ends of the results. Press / again to start a fresh phrase. Esc cancels
 the draft and restores navigation through the last successful search. While
