@@ -19,6 +19,7 @@ const AMBER = "#DFA43A";
 const RED = "#E2686F";
 const MAX_COLUMN = 96;
 const FULL_LIVE_HISTORY_HINTS_WIDTH = 63;
+const FULL_SEARCH_HINTS_WIDTH = 62;
 const GUTTER = 8;
 
 interface TerminalTranslation {
@@ -625,11 +626,15 @@ function SessionControls({
   readonly exitLabel: string;
 }): JSX.Element {
   const compact = layout.width < 60;
+  const searchNavigation: readonly ControlHint[] =
+    layout.width < FULL_SEARCH_HINTS_WIDTH
+      ? [["N/P", "match"]]
+      : [
+          ["N", "older"],
+          ["P", "newer"],
+        ];
   const searchHints: readonly ControlHint[] = canSearchHistory(state)
-    ? [
-        ["/", "find"],
-        ...(state.historySearch?.status === "ready" ? ([["N", "older"]] as const) : []),
-      ]
+    ? [["/", "find"], ...(state.historySearch?.status === "ready" ? searchNavigation : [])]
     : [];
   const diagnostics = compact ? "diag" : "diagnostics";
   const catchUp = state.catchUp;
@@ -1084,7 +1089,8 @@ export type TerminalAction =
   | "respond"
   | "citation"
   | "history-search"
-  | "history-search-next"
+  | "history-search-older"
+  | "history-search-newer"
   | "history-search-cancel"
   | "history-search-submit"
   | "history-search-backspace"
@@ -1106,7 +1112,9 @@ function terminalAction(input: string, key: Key): TerminalAction | undefined {
     case "/":
       return "history-search";
     case "n":
-      return "history-search-next";
+      return "history-search-older";
+    case "p":
+      return "history-search-newer";
     case "q":
       return "stop";
     case "s":
@@ -1171,7 +1179,7 @@ function TerminalApp({
         return;
       if (action === "history-search" && !searchable) return;
       if (
-        action === "history-search-next" &&
+        (action === "history-search-older" || action === "history-search-newer") &&
         (!searchable || state.historySearch?.status !== "ready")
       )
         return;
