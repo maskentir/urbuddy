@@ -57,11 +57,14 @@ export function awaitFrameCommit(
   });
 }
 
+const FRAME_COMMIT_TIMEOUT_MS = 5_000;
+
 export interface InkSmokeOptions {
   readonly version: string;
   readonly sessionId: string;
   readonly dwellMs?: number;
   readonly signal?: AbortSignal;
+  readonly onFrameCommitted?: () => void | Promise<void>;
 }
 
 export async function runInkSmoke(options: InkSmokeOptions): Promise<Result<void, AppError>> {
@@ -69,8 +72,35 @@ export async function runInkSmoke(options: InkSmokeOptions): Promise<Result<void
     return err(appError("CANCELLED", "ink smoke cancelled"));
   }
   try {
-    const app = render(<StartupMessage version={options.version} sessionId={options.sessionId} />);
+    let commitFrame: (() => void) | undefined;
+    const frameCommitted = new Promise<void>((resolve) => {
+      commitFrame = resolve;
+    });
+    const app = render(<StartupMessage version={options.version} sessionId={options.sessionId} />, {
+      patchConsole: false,
+      onRender: () => {
+        commitFrame?.();
+      },
+    });
     try {
+      const committed = await awaitFrameCommit(
+        frameCommitted,
+        options.signal,
+        FRAME_COMMIT_TIMEOUT_MS,
+      );
+      if (committed.isErr()) {
+        return committed;
+      }
+      if (options.onFrameCommitted !== undefined) {
+        try {
+          await options.onFrameCommitted();
+        } catch (thrown: unknown) {
+          if (options.signal?.aborted === true) {
+            return err(appError("CANCELLED", "ink smoke cancelled"));
+          }
+          return err(toAppError(thrown, "ink smoke frame announcement failed"));
+        }
+      }
       await delay(options.dwellMs ?? 50, undefined, { signal: options.signal });
       return ok(undefined);
     } catch (thrown: unknown) {

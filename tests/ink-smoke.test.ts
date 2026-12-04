@@ -1,4 +1,4 @@
-import { awaitFrameCommit } from "@presentation/ink-smoke";
+import { awaitFrameCommit, runInkSmoke } from "@presentation/ink-smoke";
 import { describe, expect, it } from "vitest";
 
 describe("awaitFrameCommit", () => {
@@ -42,6 +42,40 @@ describe("awaitFrameCommit", () => {
     expect(result.isErr()).toBe(true);
     if (result.isErr()) {
       expect(result.error.code).toBe("INTERNAL");
+    }
+  });
+});
+
+describe("runInkSmoke", () => {
+  it("announces the committed frame exactly once", async () => {
+    let announcements = 0;
+    const result = await runInkSmoke({
+      version: "0.0.0",
+      sessionId: "s-1",
+      dwellMs: 10,
+      onFrameCommitted: () => {
+        announcements += 1;
+      },
+    });
+    expect(result.isOk()).toBe(true);
+    expect(announcements).toBe(1);
+  });
+
+  it("returns CANCELLED when the announcement fails after an abort", async () => {
+    const controller = new AbortController();
+    const result = await runInkSmoke({
+      version: "0.0.0",
+      sessionId: "s-1",
+      dwellMs: 10,
+      signal: controller.signal,
+      onFrameCommitted: () => {
+        controller.abort();
+        return Promise.reject(new Error("output stream closed"));
+      },
+    });
+    expect(result.isErr()).toBe(true);
+    if (result.isErr()) {
+      expect(result.error.code).toBe("CANCELLED");
     }
   });
 });
