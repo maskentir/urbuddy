@@ -11,7 +11,7 @@ import { render as renderInteractive } from "ink-testing-library";
 import { describe, expect, test, vi } from "vitest";
 
 type Translation =
-  | { readonly state: "unavailable" | "pending" | "superseded" }
+  | { readonly state: "disabled" | "unavailable" | "pending" | "superseded" }
   | { readonly state: "failed"; readonly reason: string }
   | {
       readonly state: "committed" | "provisional";
@@ -107,6 +107,33 @@ describe("production terminal surface", () => {
     expect(controls - second).toBeLessThanOrEqual(3);
     expect(view.lines.slice(controls + 1).every((line) => !line.trim())).toBe(true);
   });
+
+  test.each(["running", "completed"] as const)(
+    "labels unfinished source captions in %s live History",
+    (status) => {
+      const selected = row(
+        "unfinished",
+        "Discuss the three remaining items",
+        { state: "disabled" },
+        false,
+      );
+      const viewport = { columns: 48, rows: 8, lines: [] };
+      const state = makeState(makeSnapshot([selected], { status }), {
+        liveCapture: true,
+        selectedId: selected.id,
+        translation: undefined,
+      });
+      const unfinished = render(state, viewport).lines.join("\n");
+      expect(unfinished).toContain("History · 1/1 · original · partial");
+      expect(unfinished).toContain("Discuss the three remaining items");
+
+      const finalized = render(
+        { ...state, snapshot: { ...state.snapshot, rows: [{ ...selected, final: true }] } },
+        viewport,
+      ).lines.join("\n");
+      expect(finalized).toContain("History · 1/1 · original · +0:00");
+    },
+  );
 
   test("places a short history caption directly above its pagination", () => {
     const view = render(
