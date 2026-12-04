@@ -263,6 +263,53 @@ describe("production terminal surface", () => {
     }
   });
 
+  test("opens caption search only in completed live History", async () => {
+    const viewport = { columns: 48, rows: 8 };
+    const selected = row("one", "Opening", { state: "unavailable" });
+    const snapshot = makeSnapshot([selected]);
+    const actions = vi.fn();
+    const ui = renderInteractive(
+      createTerminalFrame(
+        makeState(snapshot, { liveCapture: true, selectedId: selected.id }),
+        viewport,
+        actions,
+      ),
+    );
+    try {
+      ui.stdin.write("/");
+      ui.stdin.write("h");
+      await vi.waitFor(() => expect(actions.mock.calls).toEqual([["history"]]));
+      ui.rerender(
+        createTerminalFrame(
+          makeState(
+            { ...snapshot, status: "completed" },
+            { liveCapture: true, selectedId: selected.id },
+          ),
+          viewport,
+          actions,
+        ),
+      );
+      ui.stdin.write("/");
+      await vi.waitFor(() => expect(actions.mock.calls).toEqual([["history"], ["history-search"]]));
+    } finally {
+      ui.unmount();
+    }
+  });
+
+  test("keeps search and exit controls visible in compact completed History", () => {
+    const selected = row("one", "Opening", { state: "unavailable" });
+    const snapshot = makeSnapshot([selected], { status: "completed" });
+    const view = render(
+      makeState(snapshot, {
+        liveCapture: true,
+        selectedId: selected.id,
+        historySearch: { query: "Opening", status: "ready" },
+      }),
+      { columns: 48, rows: 8, lines: [] },
+    );
+    expect(view.lines.join(" ")).toContain("/ find · N older · Esc live · D diag · q exit");
+  });
+
   test("uses a real smaller viewport with exit controls", () => {
     const view = render(makeState(makeSnapshot([])), { columns: 24, rows: 3, lines: [] });
     expect(view.lines.join(" ")).toMatch(/terminal too small.*q/i);

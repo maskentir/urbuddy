@@ -8,7 +8,7 @@ import {
 import { respondCitations, type RespondView } from "@modules/session/respond";
 import { understandCitations, type UnderstandView } from "@modules/session/understand";
 import { stripFormatting } from "@platform/output";
-import { Box, Text, renderToString, useInput, useStdin, type Key } from "ink";
+import { Box, Text, renderToString, useInput, usePaste, useStdin, type Key } from "ink";
 import { useState, type JSX } from "react";
 
 import { ScrollViewport } from "./terminal-scroll.js";
@@ -50,6 +50,12 @@ export interface TerminalRespond {
 
 export interface TerminalState {
   readonly liveCapture?: boolean;
+  readonly historySearch?:
+    | {
+        readonly query: string;
+        readonly status: "editing" | "no-match" | "ready";
+      }
+    | undefined;
   readonly respond?: TerminalRespond;
   readonly catchUp?: TerminalCatchUp;
   readonly understand?: TerminalUnderstand;
@@ -69,6 +75,17 @@ export function canMarkLastUnderstood(state: TerminalState): boolean {
     state.selectedId !== undefined &&
     state.catchUp?.citation === undefined &&
     state.understand?.citation === undefined &&
+    state.respond?.view === undefined
+  );
+}
+
+function canSearchHistory(state: TerminalState): boolean {
+  return (
+    state.liveCapture === true &&
+    state.snapshot.status === "completed" &&
+    state.history &&
+    state.catchUp?.view === undefined &&
+    state.understand?.view === undefined &&
     state.respond?.view === undefined
   );
 }
@@ -424,7 +441,7 @@ function planLayout(
     state.catchUp?.citation !== undefined ||
     state.understand?.citation !== undefined ||
     state.respond?.citation !== undefined;
-  const splitControls = state.history && !inspecting && rows > 8;
+  const splitControls = state.history && !inspecting && (rows > 8 || canSearchHistory(state));
   const minimumBody =
     response !== undefined || explanation?.status === "ready"
       ? 3
@@ -602,6 +619,12 @@ function SessionControls({
   readonly exitLabel: string;
 }): JSX.Element {
   const compact = layout.width < 60;
+  const searchHints: readonly ControlHint[] = canSearchHistory(state)
+    ? [
+        ["/", "find"],
+        ...(state.historySearch?.status === "ready" ? ([["N", "older"]] as const) : []),
+      ]
+    : [];
   const diagnostics = compact ? "diag" : "diagnostics";
   const catchUp = state.catchUp;
   const compactRecap = layout.width < 76;
@@ -739,6 +762,7 @@ function SessionControls({
     );
   }
   const global: readonly ControlHint[] = [
+    ...searchHints,
     ["Esc", "live"],
     ["D", diagnostics],
     ...finishHint,
@@ -1043,7 +1067,13 @@ export type TerminalAction =
   | "catch-up"
   | "understand"
   | "respond"
-  | "citation";
+  | "citation"
+  | "history-search"
+  | "history-search-next"
+  | "history-search-cancel"
+  | "history-search-submit"
+  | "history-search-backspace"
+  | { readonly type: "history-search-input"; readonly text: string };
 type DispatchAction = (action: TerminalAction) => void;
 
 function terminalAction(input: string, key: Key): TerminalAction | undefined {
@@ -1058,6 +1088,10 @@ function terminalAction(input: string, key: Key): TerminalAction | undefined {
   if (key.end) return "last-caption";
   if (key.return) return "citation";
   switch (letter) {
+    case "/":
+      return "history-search";
+    case "n":
+      return "history-search-next";
     case "q":
       return "stop";
     case "s":
@@ -1081,6 +1115,17 @@ function terminalAction(input: string, key: Key): TerminalAction | undefined {
   }
 }
 
+function searchAction(input: string, key: Key): TerminalAction | undefined {
+  if (key.eventType === "release") return undefined;
+  if (key.ctrl) return input.toLowerCase() === "c" ? "cancel" : undefined;
+  if (key.meta || key.super || key.hyper) return undefined;
+  if (key.escape) return "history-search-cancel";
+  if (key.return) return "history-search-submit";
+  if (key.backspace || key.delete) return "history-search-backspace";
+  if (input !== "" && !key.tab) return { type: "history-search-input", text: input };
+  return undefined;
+}
+
 function TerminalApp({
   state,
   layout,
@@ -1093,14 +1138,26 @@ function TerminalApp({
   readonly columns: number;
 }): JSX.Element {
   const { isRawModeSupported } = useStdin();
+  const searchable = layout !== undefined && canSearchHistory(state);
+  const search =
+    searchable && state.historySearch?.status !== "ready" ? state.historySearch : undefined;
+  usePaste((text) => onAction({ type: "history-search-input", text }), {
+    isActive: isRawModeSupported && search !== undefined,
+  });
   useInput(
     (input, key) => {
-      const action = terminalAction(input, key);
+      const action = search === undefined ? terminalAction(input, key) : searchAction(input, key);
       if (action === undefined) return;
       if (action === "finish" && (layout === undefined || state.liveCapture !== true)) return;
       if (
         (action === "first-caption" || action === "last-caption") &&
         (layout === undefined || !state.history || state.liveCapture !== true)
+      )
+        return;
+      if (action === "history-search" && !searchable) return;
+      if (
+        action === "history-search-next" &&
+        (!searchable || state.historySearch?.status !== "ready")
       )
         return;
       if (action === "mark" && !canMarkLastUnderstood(state)) return;
@@ -1116,6 +1173,24 @@ function TerminalApp({
       </Text>
     );
   }
+  if (search !== undefined) {
+    return (
+      <Box width="100%" alignItems="center" flexDirection="column">
+        <Box width={layout.width} flexDirection="column">
+          <Text color={CYAN}>Find in History</Text>
+          <Text wrap="truncate-start">/ {search.query}▏</Text>
+          {search.status === "no-match" && <Text color={AMBER}>No matching captions</Text>}
+          <KeyboardHints
+            hints={[
+              ["Enter", "find"],
+              ["Esc", "cancel"],
+            ]}
+          />
+        </Box>
+      </Box>
+    );
+  }
+
   const { history } = layout;
   return (
     <Box

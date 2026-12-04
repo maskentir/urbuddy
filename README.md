@@ -261,8 +261,11 @@ shows `source only` and reports source issues such as audio gaps. In a live
 capture session, S stops audio and lets pending transcription and translation
 finish before opening review. Q stops an active session or exits completed
 review. Ctrl-C cancels.
-History and diagnostics stay available in completed review. Plain-text and
-JSON modes exit when work finishes.
+History and diagnostics stay available in completed review. In live-session
+History after capture ends, press /, type a phrase, and press Enter. Search
+opens the latest match in a final source caption or committed translation.
+Press N for older matches. Esc closes the search prompt. Search runs locally
+over retained captions. Plain-text and JSON modes exit when work finishes.
 
 The supported minimum is 48 × 8. Smaller terminals show a resize prompt
 and keep Q and Ctrl-C active. On resize the app retains the selected
