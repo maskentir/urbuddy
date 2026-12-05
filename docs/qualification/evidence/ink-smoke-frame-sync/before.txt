@@ -1,0 +1,24 @@
+{"level":"info","time":"2026-12-04T10:01:43.910Z","sessionId":"030a65cc-ef13-4c26-8563-3488eff2e991"
+,"correlationId":"a7402598-a5de-4bbc-ae84-3d531de3e0a0","fields":{"profile":"development","version":
+"0.1.0"},"msg":"app started"}
+urbuddy 0.1.0 ready (session 030a65cc-ef13-4c26-8563-3488eff2e991)
+ink smoke ok (session 030a65cc-ef13-4c26-8563-3488eff2e991)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

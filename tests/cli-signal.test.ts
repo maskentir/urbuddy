@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const tsxCli = resolve(root, "node_modules", "tsx", "dist", "cli.mjs");
 const entry = resolve(root, "src", "bootstrap", "main.ts");
+const nodeArguments = ["--import", "tsx", entry];
 
 async function waitForOutput(
   read: () => string,
@@ -27,9 +27,14 @@ async function runUntilSignalled(
   signal: NodeJS.Signals,
 ): Promise<{ code: number | null; output: string }> {
   let output = "";
-  const child = spawn(process.execPath, [tsxCli, entry, "--ink-smoke", "--ink-dwell-ms", "30000"], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const child = spawn(
+    process.execPath,
+    [...nodeArguments, "--ink-smoke", "--ink-dwell-ms", "30000"],
+    {
+      cwd: root,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   child.stdout.on("data", (chunk: unknown) => {
     output += String(chunk);
   });
@@ -38,7 +43,7 @@ async function runUntilSignalled(
   });
   try {
     await waitForOutput(() => output, /app started/, 20000);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await waitForOutput(() => output, /ink smoke frame committed/, 20000);
     child.kill(signal);
     const [code] = (await Promise.race([
       once(child, "exit"),
@@ -56,7 +61,8 @@ async function runUntilSignalled(
 
 async function runToCompletion(): Promise<{ code: number | null; output: string }> {
   let output = "";
-  const child = spawn(process.execPath, [tsxCli, entry, "--ink-smoke", "--ink-dwell-ms", "50"], {
+  const child = spawn(process.execPath, [...nodeArguments, "--ink-smoke", "--ink-dwell-ms", "50"], {
+    cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (chunk: unknown) => {
@@ -87,6 +93,7 @@ describe("shutdown signals", () => {
       const { code, output } = await runUntilSignalled(signal);
       expect(code).toBe(130);
       expect(output).toContain("ready");
+      expect(output).toContain("ink smoke cancelled");
     },
     60000,
   );
