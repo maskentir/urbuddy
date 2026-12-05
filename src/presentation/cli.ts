@@ -413,6 +413,7 @@ export function createProgram(deps: CliDeps, providedOutput?: CliOutput): Comman
           sessionId: deps.sessionId,
           ...(Number.isSafeInteger(dwellRaw) && dwellRaw > 0 ? { dwellMs: dwellRaw } : {}),
           signal: deps.signal,
+          onFrameCommitted: () => output.errLine(stripFormatting("ink smoke frame committed")),
         });
         if (result.isErr()) {
           throw result.error;

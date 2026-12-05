@@ -1,0 +1,24 @@
+{"level":"info","time":"2026-12-05T14:23:26.093Z","sessionId":"015075a6-4aee-46cd-916b-27e914479b15"
+,"correlationId":"ffd00f47-e96f-4ac3-acad-94b1ffc88857","fields":{"profile":"development","version":
+"0.1.0"},"msg":"app started"}
+urbuddy 0.1.0 ready (session 015075a6-4aee-46cd-916b-27e914479b15)
+ink smoke frame committed
+ink smoke ok (session 015075a6-4aee-46cd-916b-27e914479b15)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
