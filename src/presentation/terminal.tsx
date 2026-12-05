@@ -380,7 +380,12 @@ export function openTerminal(
         historySearch: undefined,
       };
     if (action === "original") state = { ...state, original: !state.original };
-    if (action === "diagnostics") state = { ...state, diagnostics: !state.diagnostics };
+    if (action === "diagnostics") {
+      state =
+        state.liveCapture === true && state.snapshot.status === "completed"
+          ? { ...state, diagnostics: false, reviewDiagnostics: state.reviewDiagnostics !== true }
+          : { ...state, diagnostics: !state.diagnostics };
+    }
     if (action === "history")
       state = {
         ...state,
