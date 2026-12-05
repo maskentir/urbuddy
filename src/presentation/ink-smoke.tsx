@@ -30,13 +30,7 @@ export function awaitFrameCommit(
   }
   return new Promise<Result<void, AppError>>((resolve) => {
     let settled = false;
-    const onAbort = (): void => {
-      settle(err(appError("CANCELLED", "ink smoke cancelled")));
-    };
-    const timer = setTimeout(() => {
-      settle(err(appError("INTERNAL", "ink smoke frame did not commit within its bound")));
-    }, timeoutMs);
-    const settle = (result: Result<void, AppError>): void => {
+    function settle(result: Result<void, AppError>): void {
       if (settled) {
         return;
       }
@@ -44,7 +38,13 @@ export function awaitFrameCommit(
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       resolve(result);
-    };
+    }
+    function onAbort(): void {
+      settle(err(appError("CANCELLED", "ink smoke cancelled")));
+    }
+    const timer = setTimeout(() => {
+      settle(err(appError("INTERNAL", "ink smoke frame did not commit within its bound")));
+    }, timeoutMs);
     signal?.addEventListener("abort", onAbort, { once: true });
     void committed.then(
       () => {
