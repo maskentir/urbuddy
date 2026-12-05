@@ -667,6 +667,38 @@ Expected: the PR merges into `master`. Do not self-approve and do not dismiss fi
 
 ---
 
+## Deviations recorded during execution
+
+1. **`patchConsole: false` in `runInkSmoke`.** Ink patches the global console
+   by default and `patch-console@2.0.0` throws `console.Console is not a
+constructor` under Vitest. The smoke path has no `console.*` consumer:
+   logging writes to `process.stderr` and CLI output writes to the stream
+   directly. Disabling the patch removes a global side effect and makes the
+   path testable in process.
+2. **`FRAME_COMMIT_TIMEOUT_MS` moved to Task 2.** Declaring it in Task 1 left
+   an unused symbol and failed `tsc --noEmit`.
+3. **The signal test spawns `node --import tsx` instead of the `tsx` CLI.**
+   The `tsx` wrapper relays a signal, waits about 30 ms twice, then sends
+   `SIGKILL` to the child and exits with `128 + signum`. Under load this
+   truncated the app's shutdown before Ink wrote its final frame and
+   substituted exit `143` for `SIGTERM`, so the test measured the wrapper's
+   policy instead of the app's contract.
+
+### Harness and product matrix
+
+Eight runs each under 16 busy processes, `tests/cli-signal.test.ts` only:
+
+| Product | Harness                                              | Result                              |
+| ------- | ---------------------------------------------------- | ----------------------------------- |
+| master  | master (tsx wrapper, 500 ms sleep)                   | 2 of 8 failed, `to contain 'ready'` |
+| branch  | master (tsx wrapper, 500 ms sleep)                   | 0 of 8 failed                       |
+| branch  | branch (direct spawn, marker wait, cancelled assert) | 0 of 8 failed                       |
+| master  | branch                                               | 8 of 8 failed, marker never emitted |
+
+The baseline symptom is reproduced only with the master product and master
+harness. A wrapper run with the branch product also produced exit `143` once
+in twelve runs, which the direct spawn removes.
+
 ## Self-review
 
 **Spec coverage**
