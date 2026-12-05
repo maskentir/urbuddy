@@ -12,6 +12,10 @@
 
 **Evidence location:** `docs/qualification/evidence/ink-smoke-frame-sync/`
 
+**Execution record:** this plan records intent. Executed steps, deviations,
+and measured results are recorded in "Deviations recorded during execution"
+below and in the pull request body; the checkboxes stay as written.
+
 ## File structure
 
 | File                                                | Responsibility                                                   | Change |

@@ -1,6 +1,7 @@
 # Ink smoke frame synchronization
 
-Date: 2026-12-04. Status: design accepted, not implemented.
+Date: 2026-12-04. Status: design accepted, implemented in
+[PR #40](https://github.com/maskentir/urbuddy/pull/40).
 
 ## Context
 
@@ -97,11 +98,32 @@ Rejected alternatives:
   substring of the `[CANCELLED]` diagnostic, which proves the signal arrived
   while the smoke run was in flight rather than before it.
 
-### `tests/cli.test.ts`
+### `tests/ink-smoke.test.ts`
 
 - `onFrameCommitted` is invoked exactly once on a successful run.
 - The exported bounded wait returns `CANCELLED` on an aborted signal and
   `INTERNAL` on timeout.
+
+### `tests/cli.test.ts`
+
+- The `--ink-smoke` action writes `ink smoke frame committed` to stderr and
+  `ink smoke ok` to stdout.
+
+## Deviations from this design
+
+Recorded during implementation; each is justified in the pull request.
+
+1. **`patchConsole: false` in `render()`.** Ink patches the global console by
+   default and `patch-console@2.0.0` throws
+   `console.Console is not a constructor` under Vitest. The smoke path has no
+   `console.*` consumer: logging writes to `process.stderr` and CLI output
+   writes to the stream directly. `src/presentation/terminal.tsx` already
+   uses the same option.
+2. **The signal test spawns `node --import tsx <entry>` with `cwd: root`**
+   instead of the `tsx` CLI. The wrapper relays a signal, waits about 30 ms
+   twice, then `SIGKILL`s the child and exits with `128 + signum`; under load
+   it truncated shutdown before Ink wrote its final frame and reported exit
+   `143` for `SIGTERM`. The test now measures the app's own contract.
 
 ## Acceptance criteria
 
