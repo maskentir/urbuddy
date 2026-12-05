@@ -24,6 +24,7 @@ import {
   type AssistanceRubric,
   type ScenarioCase,
 } from "./assistance-corpus.js";
+import { ASSISTANCE_LEDGER_LIMITS, ASSISTANCE_LEDGER_PATHS } from "./assistance-ledger-policy.js";
 import { reserveAttempt } from "./assistance-ledger.js";
 import {
   automatedFindings,
@@ -61,11 +62,6 @@ and never leaves the machine.`;
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const RESULTS_DIR = join(here, "..", "..", "..", "evaluation", "assistance", "results");
-const LEDGER_PATHS = {
-  ledger: join(here, "state", "assistance-attempts.json"),
-  lock: join(here, "state", "assistance-attempts.lock"),
-};
-const LEDGER_LIMITS = { maxAttempts: 2, maxCostUsd: 0.6 };
 const MAX_REQUESTS_CEILING = 32;
 const MAX_INPUT_BYTES_CEILING = 16_000;
 const MAX_OUTPUT_TOKENS = 1_024;
@@ -535,11 +531,11 @@ for (const name of LANGUAGE_ENVIRONMENT_OVERRIDES)
   if (environment.value[name] !== undefined)
     fail(`${name} must be unset: the run pins ${JSON.stringify(PINNED_LANGUAGES)}.`);
 const prepared = prepare(environment.value);
-const reservation = reserveAttempt(LEDGER_PATHS, {
+const reservation = reserveAttempt(ASSISTANCE_LEDGER_PATHS, {
   authorization: values.authorization,
   scope: requiredScope,
   costUsd: estimatedCostUsd,
-  limits: LEDGER_LIMITS,
+  limits: ASSISTANCE_LEDGER_LIMITS,
 });
 if (!reservation.reserved)
   fail(`the assistance ledger refuses this attempt: ${reservation.detail}`);
