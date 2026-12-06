@@ -238,8 +238,9 @@ async function startLoopback(delayMs: number) {
       setTimeout(() => respondJson(response, content), delayMs).unref();
     });
   });
+  const listening = new Promise<void>((resolve) => server.once("listening", () => resolve()));
   server.listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
+  await listening;
   return {
     endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     close: () => new Promise((resolve) => server.close(resolve)),
