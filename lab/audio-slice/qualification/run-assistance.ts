@@ -1,6 +1,4 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -41,6 +39,7 @@ import {
   type SentRequest,
 } from "./assistance-operation.js";
 import { runScenario, type ScenarioRecord } from "./assistance-scenario.js";
+import { startAssistanceStub } from "./assistance-stub.js";
 import {
   createBudgetedProvider,
   estimateCostUsd,
@@ -162,90 +161,6 @@ process.stdout.write(
     `no audio, no Muse, no private data; provider retention is not contractually verified\n` +
     `  required authorization scope: ${requiredScope}\n`,
 );
-
-function respondJson(response: ServerResponse, content: unknown): void {
-  response.writeHead(200, { "content-type": "application/json" });
-  response.end(
-    JSON.stringify({
-      id: "assistance-dry-run",
-      object: "chat.completion",
-      model,
-      choices: [
-        {
-          index: 0,
-          finish_reason: "stop",
-          message: { role: "assistant", content: JSON.stringify(content) },
-        },
-      ],
-      usage: { prompt_tokens: 0, completion_tokens: 0 },
-    }),
-  );
-}
-
-type Row = { id: string; revision: number; text: string };
-function stubAnswer(system: string, request: Record<string, unknown>): unknown {
-  const evidence = (request["evidence"] ?? []) as Row[];
-  const cite = (row: Row | undefined) =>
-    row === undefined ? [] : [{ id: row.id, revision: row.revision }];
-  const echo = (keys: readonly string[]) =>
-    Object.fromEntries(keys.map((key) => [key, request[key]]));
-  if (system.includes("· catch-up.")) {
-    const last = evidence.at(-1);
-    return {
-      ...echo(["sessionId", "generation", "targetLanguage", "anchor", "cutoff", "partial"]),
-      claims: (["changes", "state", "open"] as const).map((section) => ({
-        section,
-        text: `[fixture] ${section}`,
-        citations: cite(last),
-      })),
-    };
-  }
-  const selected = request["selected"] as { id: string };
-  const source = evidence.find((row) => row.id === selected.id);
-  if (system.includes("· understand.")) {
-    return {
-      ...echo(["sessionId", "generation", "selected", "cutoff", "targetLanguage"]),
-      quote: (source?.text ?? "").split(" ").slice(0, 3).join(" "),
-      claims: [{ kind: "stated", text: "[fixture] penjelasan", citations: cite(source) }],
-    };
-  }
-  return {
-    ...echo(["sessionId", "generation", "selected", "cutoff"]),
-    outcome: request["uncertain"] === true ? "clarification" : "grounded",
-    reply: "[fixture] Only after the staging check passes.",
-    explanation: "[fixture] penjelasan balasan",
-    citations: cite(source),
-  };
-}
-
-async function startLoopback(delayMs: number) {
-  const server = createServer((request: IncomingMessage, response: ServerResponse) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
-        messages: { role: string; content: string }[];
-      };
-      const system =
-        body.messages.find((entry) => entry.role === "system" || entry.role === "developer")
-          ?.content ?? "";
-      const user = JSON.parse(
-        body.messages.find((entry) => entry.role === "user")?.content ?? "{}",
-      ) as Record<string, unknown>;
-      const content = system.startsWith("Urbuddy assistance v1")
-        ? { translation: JSON.stringify(stubAnswer(system, user)) }
-        : { translation: `[fixture] ${String(user["source"] ?? "")}` };
-      setTimeout(() => respondJson(response, content), delayMs).unref();
-    });
-  });
-  const listening = new Promise<void>((resolve) => server.once("listening", () => resolve()));
-  server.listen(0, "127.0.0.1");
-  await listening;
-  return {
-    endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
-    close: () => new Promise((resolve) => server.close(resolve)),
-  };
-}
 
 async function translateCase(
   provider: TranslationProvider,
@@ -468,7 +383,11 @@ if (values["dry-run"] === true) {
   process.stdout.write("\ndry run: loopback endpoint, no credential, no egress\n");
   const profiles: Record<string, unknown> = {};
   for (const profile of LATENCY_PROFILES) {
-    const loopback = await startLoopback(profile.delayMs);
+    const loopback = await startAssistanceStub({
+      model,
+      streaming: false,
+      delayMs: profile.delayMs,
+    });
     try {
       const execution = await execute(
         prepare({ URBUDDY_TRANSLATE_ENDPOINT: loopback.endpoint }),
