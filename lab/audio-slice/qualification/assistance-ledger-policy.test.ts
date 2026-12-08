@@ -48,7 +48,7 @@ describe("assistance ledger policy", () => {
     expect(ASSISTANCE_LEDGER_LIMITS).toEqual({ maxAttempts: 4, maxCostUsd: 2 });
   });
 
-  it("points every lab runner at one ledger and one lock", () => {
+  it("exposes one ledger path and one lock path", () => {
     expect(ASSISTANCE_LEDGER_PATHS.ledger.endsWith(join("state", "assistance-attempts.json"))).toBe(
       true,
     );

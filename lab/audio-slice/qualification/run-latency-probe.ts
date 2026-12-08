@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { formatError, isAppError } from "@kernel/errors";
+
 import {
   createTranslationProviderFromEnv,
   resolveTranslationEndpoint,
@@ -43,7 +45,11 @@ import {
   summarizeLatencies,
   type ProbeArm,
 } from "./latency-probe.js";
-import { createStreamingProbeProvider, type ProbeMeasurement } from "./latency-provider.js";
+import {
+  createStreamingProbeProvider,
+  tracingEnvironmentRefusal,
+  type ProbeMeasurement,
+} from "./latency-provider.js";
 import {
   createBudgetedProvider,
   estimateCostUsd,
@@ -164,13 +170,17 @@ function createArmProvider(
     }
     return { provider: created.value, measurements: [] };
   }
-  const probe = createStreamingProbeProvider({
-    armId: arm.id,
-    apiKey: input.apiKey,
-    modelId: arm.model,
-    baseURL: input.baseURL,
-  });
-  return { provider: probe.provider, measurements: probe.measurements };
+  try {
+    const probe = createStreamingProbeProvider({
+      armId: arm.id,
+      apiKey: input.apiKey,
+      modelId: arm.model,
+      baseURL: input.baseURL,
+    });
+    return { provider: probe.provider, measurements: probe.measurements };
+  } catch (thrown) {
+    fail(isAppError(thrown) ? formatError(thrown) : "the streaming probe could not be created");
+  }
 }
 
 async function executeArm(
@@ -265,7 +275,11 @@ function summaryDocument(summaries: readonly ArmSummary[], usage: UsageTotals): 
   return [
     "# Assistance latency probe",
     "",
-    "Median / nearest-rank p95 / maximum in milliseconds.",
+    `Median / nearest-rank p95 / maximum in milliseconds, over ${cases.length} cases per arm.`,
+    `With ${cases.length} samples the nearest-rank p95 is the maximum.`,
+    "",
+    "Total latency is the invocation latency around the budget and recorder wrappers;",
+    "`measurements[].totalMs` in results.json is measured inside the provider and is smaller by that overhead.",
     "",
     "| Arm | Model | Streaming | Requests | Time to first token | Total latency | Product status at the 3 s deadline |",
     "| --- | ----- | --------- | -------- | ------------------ | ------------- | --------------------------------- |",
@@ -360,6 +374,19 @@ const endpoint = resolveTranslationEndpoint(undefined);
 if (endpoint.isErr()) {
   fail(`the probe destination is not resolvable: ${endpoint.error.message}`);
 }
+const tracingRefusal = tracingEnvironmentRefusal({ ...process.env, ...environment.value });
+if (tracingRefusal !== undefined) {
+  fail(tracingRefusal);
+}
+
+const preparedArms = PROBE_ARMS.map((arm) => {
+  const created = createArmProvider(arm, {
+    env: environment.value,
+    apiKey,
+    baseURL: endpoint.value,
+  });
+  return prepareArm(arm, created.provider, created.measurements);
+});
 
 const reservation = reserveAttempt(ASSISTANCE_LEDGER_PATHS, {
   authorization: values.authorization,
@@ -374,17 +401,44 @@ process.stdout.write(`  ledger: reserved before any request; ${reservation.reser
 
 const startedAt = new Date().toISOString();
 const results: ArmResult[] = [];
+
+function writeResults(interrupted: boolean): string {
+  const usage = combineUsage(results);
+  const summaries = results.map(summarizeArm);
+  const out = join(RESULTS_DIR, startedAt.replaceAll(":", "-"));
+  mkdirSync(out, { recursive: true });
+  writeFileSync(
+    join(out, "results.json"),
+    `${JSON.stringify(
+      {
+        startedAt,
+        mode: "latency-probe",
+        scope: requiredScope,
+        authorization: values.authorization,
+        interrupted,
+        usage,
+        arms: results.map((result) => ({
+          armId: result.arm.id,
+          model: result.arm.model,
+          streaming: result.arm.streaming,
+          measurements: result.measurements,
+          scenarios: result.scenarios,
+          refusals: result.refusals,
+        })),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(join(out, "summary.md"), summaryDocument(summaries, usage));
+  return out;
+}
+
 try {
-  for (const arm of PROBE_ARMS) {
-    const created = createArmProvider(arm, {
-      env: environment.value,
-      apiKey,
-      baseURL: endpoint.value,
-    });
-    const prepared = prepareArm(arm, created.provider, created.measurements);
+  for (const prepared of preparedArms) {
     const scenarios = await executeArm(prepared, controller.signal);
     results.push({
-      arm,
+      arm: prepared.arm,
       scenarios,
       measurements: prepared.measurements,
       sent: prepared.sent,
@@ -392,41 +446,17 @@ try {
     });
   }
 } catch (error) {
+  const partial = writeResults(true);
   reservation.reservation.finish("interrupted", combineUsage(results));
+  process.stdout.write(`interrupted: partial results in ${partial}\n`);
   throw error;
 }
 const usage = combineUsage(results);
 reservation.reservation.finish(controller.signal.aborted ? "interrupted" : "completed", usage);
 
-const summaries = results.map(summarizeArm);
-const out = join(RESULTS_DIR, startedAt.replaceAll(":", "-"));
-mkdirSync(out, { recursive: true });
-writeFileSync(
-  join(out, "results.json"),
-  `${JSON.stringify(
-    {
-      startedAt,
-      mode: "latency-probe",
-      scope: requiredScope,
-      authorization: values.authorization,
-      interrupted: controller.signal.aborted,
-      usage,
-      arms: results.map((result) => ({
-        armId: result.arm.id,
-        model: result.arm.model,
-        streaming: result.arm.streaming,
-        measurements: result.measurements,
-        scenarios: result.scenarios,
-        refusals: result.refusals,
-      })),
-    },
-    null,
-    2,
-  )}\n`,
-);
-writeFileSync(join(out, "summary.md"), summaryDocument(summaries, usage));
+const out = writeResults(controller.signal.aborted);
 process.stdout.write(
-  `${JSON.stringify(summaries, null, 2)}\nresults: ${out}\nThe probe establishes no accuracy claim.\n`,
+  `${JSON.stringify(results.map(summarizeArm), null, 2)}\nresults: ${out}\nThe probe establishes no accuracy claim.\n`,
 );
 process.exitCode =
   results.some((result) => result.refusals.length > 0) || controller.signal.aborted ? 1 : 0;

@@ -83,6 +83,7 @@ export function probeScope(input: ProbeScopeInput): string {
   return [
     "mode=latency-probe",
     `arms=${input.arms.map((arm) => arm.id).join(",")}`,
+    `models=${input.arms.map((arm) => arm.model).join(",")}`,
     `cases=${input.cases.map((entry) => entry.id).join(",")}`,
     `corpus=${input.corpus}`,
     `rubric=${input.rubric}`,

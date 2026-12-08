@@ -92,6 +92,7 @@ describe("probe scope", () => {
       [
         "mode=latency-probe",
         "arms=terra-nonstream,terra-stream,luna-nonstream,luna-stream",
+        "models=gpt-6.1-terra,gpt-6.1-terra,gpt-6-luna,gpt-6-luna",
         "cases=cu-001,cu-002,un-001,un-002,re-001,re-002",
         `corpus=${corpus.sha256}`,
         `rubric=${rubric.sha256}`,
