@@ -130,6 +130,7 @@ export async function startAssistanceStub(options: AssistanceStubOptions): Promi
             created: 0,
             model: options.model,
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: { prompt_tokens: 0, completion_tokens: 0 },
           })}\n\n`,
         );
         response.write("data: [DONE]\n\n");

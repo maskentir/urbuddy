@@ -34,14 +34,66 @@ const envelopeSchema = z.strictObject({
   translation: z.string().trim().min(1).max(4_000),
 });
 
-const chunkUsageSchema = z.object({
+const chunkSchema = z.object({
+  content: z.unknown(),
   usage_metadata: z
     .object({
       input_tokens: z.number().int().nonnegative(),
       output_tokens: z.number().int().nonnegative(),
     })
     .optional(),
+  response_metadata: z.object({ finish_reason: z.string().optional() }).optional(),
 });
+
+const failureMetadata = z.object({
+  status: z.number().int().min(400).max(599).optional().catch(undefined),
+  code: z.string().optional().catch(undefined),
+  requestID: z.string().optional().catch(undefined),
+});
+
+const TRACING_ENVIRONMENT_VARIABLES = [
+  "LANGCHAIN_TRACING",
+  "LANGCHAIN_TRACING_V2",
+  "LANGSMITH_TRACING",
+  "LANGSMITH_TRACING_V2",
+] as const;
+
+/** [security] Any tracing variable would send request payloads to a tracing service. */
+export function tracingEnvironmentRefusal(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string | undefined {
+  const enabled = TRACING_ENVIRONMENT_VARIABLES.filter((name) => env[name] !== undefined);
+  return enabled.length === 0
+    ? undefined
+    : `tracing must be unset for the probe: ${enabled.join(", ")}`;
+}
+
+function probeFailure(thrown: unknown, modelId: string): AppError {
+  const metadata = failureMetadata.safeParse(thrown);
+  const { status, code, requestID } = metadata.success ? metadata.data : {};
+  const category =
+    status === undefined
+      ? thrown instanceof Error && thrown.name === "TimeoutError"
+        ? "timeout"
+        : thrown instanceof Error && thrown.constructor.name === "APIConnectionError"
+          ? "transport"
+          : "unknown"
+      : status === 429
+        ? "rate-limit"
+        : status >= 500
+          ? "provider-failure"
+          : "http-error";
+  return appError("INTERNAL", "probe request failed", {
+    details: {
+      provider: "openai",
+      model: modelId,
+      category,
+      ...(status === undefined ? {} : { httpStatus: String(status) }),
+      ...(code === undefined ? {} : { providerCode: code }),
+      ...(requestID === undefined ? {} : { requestId: requestID }),
+    },
+  });
+}
 
 export function createPinnedFetch(
   baseURL: string,
@@ -60,6 +112,10 @@ export function createStreamingProbeProvider(options: StreamingProbeOptions): {
   readonly provider: TranslationProvider;
   readonly measurements: readonly ProbeMeasurement[];
 } {
+  const tracingRefusal = tracingEnvironmentRefusal();
+  if (tracingRefusal !== undefined) {
+    throw appError("CONFIG_INVALID", tracingRefusal);
+  }
   const measurements: ProbeMeasurement[] = [];
   const now = options.now ?? (() => performance.now());
   const model = new ChatOpenAI({
@@ -98,9 +154,16 @@ export function createStreamingProbeProvider(options: StreamingProbeOptions): {
         record({ armId: options.armId, totalMs: 0, status: "cancelled" });
         return err(appError("CANCELLED", "probe cancelled"));
       }
+      const refusal = tracingEnvironmentRefusal();
+      if (refusal !== undefined) {
+        record({ armId: options.armId, totalMs: 0, status: "failed" });
+        return err(appError("CONFIG_INVALID", refusal));
+      }
       let ttftMs: number | undefined;
       let content = "";
       let usage: TranslationUsage | undefined;
+      let finishReason: string | undefined;
+      let malformed = false;
       try {
         const stream = await AsyncLocalStorageProviderSingleton.getInstance().run(
           { tracingEnabled: false },
@@ -115,18 +178,26 @@ export function createStreamingProbeProvider(options: StreamingProbeOptions): {
             ),
         );
         for await (const chunk of stream) {
-          const text = typeof chunk.content === "string" ? chunk.content : "";
+          const parsed = chunkSchema.safeParse(chunk);
+          if (!parsed.success || typeof parsed.data.content !== "string") {
+            malformed = true;
+            break;
+          }
+          const text = parsed.data.content;
           if (ttftMs === undefined && text.length > 0) {
             ttftMs = now() - started;
           }
           content += text;
-          const parsedUsage = chunkUsageSchema.safeParse(chunk);
-          const metadata = parsedUsage.success ? parsedUsage.data.usage_metadata : undefined;
+          const metadata = parsed.data.usage_metadata;
           if (metadata !== undefined) {
             usage = { inputTokens: metadata.input_tokens, outputTokens: metadata.output_tokens };
           }
+          const reason = parsed.data.response_metadata?.finish_reason;
+          if (reason !== undefined) {
+            finishReason = reason;
+          }
         }
-      } catch {
+      } catch (thrown) {
         const totalMs = now() - started;
         if (request.signal.aborted) {
           record({ armId: options.armId, totalMs, status: "cancelled" });
@@ -138,15 +209,12 @@ export function createStreamingProbeProvider(options: StreamingProbeOptions): {
           totalMs,
           status: "failed",
         });
-        return err(appError("INTERNAL", "probe request failed"));
+        return err(probeFailure(thrown, options.modelId));
       }
 
       const totalMs = now() - started;
       const usageField = usage === undefined ? {} : { usage };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(content);
-      } catch {
+      const failed = (): Result<never, AppError & { readonly usage?: TranslationUsage }> => {
         record({
           armId: options.armId,
           ...(ttftMs === undefined ? {} : { ttftMs }),
@@ -155,17 +223,19 @@ export function createStreamingProbeProvider(options: StreamingProbeOptions): {
           ...usageField,
         });
         return err(appError("VALIDATION_FAILED", "probe completion failed validation"));
+      };
+      if (malformed || finishReason !== "stop") {
+        return failed();
       }
-      const validated = envelopeSchema.safeParse(parsed);
+      let parsedContent: unknown;
+      try {
+        parsedContent = JSON.parse(content);
+      } catch {
+        return failed();
+      }
+      const validated = envelopeSchema.safeParse(parsedContent);
       if (!validated.success) {
-        record({
-          armId: options.armId,
-          ...(ttftMs === undefined ? {} : { ttftMs }),
-          totalMs,
-          status: "failed",
-          ...usageField,
-        });
-        return err(appError("VALIDATION_FAILED", "probe completion failed validation"));
+        return failed();
       }
       record({
         armId: options.armId,

@@ -1,10 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createPinnedFetch, createStreamingProbeProvider } from "./latency-provider.js";
+import {
+  createPinnedFetch,
+  createStreamingProbeProvider,
+  tracingEnvironmentRefusal,
+} from "./latency-provider.js";
 
 interface StubOptions {
   readonly pieces: readonly string[];
@@ -12,6 +16,8 @@ interface StubOptions {
   readonly completionTokens?: number;
   readonly firstChunkDelayMs?: number;
   readonly completionDelayMs?: number;
+  readonly finishReason?: string;
+  readonly neverComplete?: boolean;
 }
 
 interface Stub {
@@ -28,6 +34,7 @@ afterEach(async () => {
 
 async function startStreamingStub(options: StubOptions): Promise<Stub> {
   let requests = 0;
+  const sockets = new Set<Socket>();
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
     requests += 1;
     const chunks: Buffer[] = [];
@@ -47,6 +54,9 @@ async function startStreamingStub(options: StubOptions): Promise<Stub> {
             })}\n\n`,
           );
         }
+        if (options.neverComplete === true) {
+          return;
+        }
         await delay(
           Math.max(0, (options.completionDelayMs ?? 320) - (options.firstChunkDelayMs ?? 120)),
         );
@@ -56,7 +66,7 @@ async function startStreamingStub(options: StubOptions): Promise<Stub> {
             object: "chat.completion.chunk",
             created: 0,
             model: "probe-model",
-            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            choices: [{ index: 0, delta: {}, finish_reason: options.finishReason ?? "stop" }],
             usage: {
               prompt_tokens: options.promptTokens ?? 11,
               completion_tokens: options.completionTokens ?? 22,
@@ -67,6 +77,35 @@ async function startStreamingStub(options: StubOptions): Promise<Stub> {
         response.end();
       })();
     });
+  });
+  server.on("connection", (socket: Socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  const listening = new Promise<void>((resolve) => server.once("listening", () => resolve()));
+  server.listen(0, "127.0.0.1");
+  await listening;
+  const stub: Stub = {
+    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    requests: () => requests,
+    close: () =>
+      new Promise((resolve) => {
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+        server.close(() => resolve());
+      }),
+  };
+  servers.push(stub);
+  return stub;
+}
+
+async function startRedirectStub(location: string): Promise<Stub> {
+  let requests = 0;
+  const server = createServer((_request: IncomingMessage, response: ServerResponse) => {
+    requests += 1;
+    response.writeHead(302, { location });
+    response.end();
   });
   const listening = new Promise<void>((resolve) => server.once("listening", () => resolve()));
   server.listen(0, "127.0.0.1");
@@ -90,9 +129,7 @@ const request = (signal: AbortSignal) => ({
 
 describe("streaming probe provider", () => {
   it("measures time to first token, total latency, and usage", async () => {
-    const stub = await startStreamingStub({
-      pieces: ['{"transla', 'tion":"jelas"}'],
-    });
+    const stub = await startStreamingStub({ pieces: ['{"transla', 'tion":"jelas"}'] });
     const probe = createStreamingProbeProvider({
       armId: "terra-stream",
       apiKey: "probe-credential",
@@ -134,6 +171,26 @@ describe("streaming probe provider", () => {
     expect(probe.measurements[0]?.status).toBe("failed");
   });
 
+  it("rejects a completion that did not finish with stop", async () => {
+    const stub = await startStreamingStub({
+      pieces: ['{"translation":"jelas"}'],
+      finishReason: "length",
+    });
+    const probe = createStreamingProbeProvider({
+      armId: "terra-stream",
+      apiKey: "probe-credential",
+      modelId: "gpt-6.1-terra",
+      baseURL: stub.baseURL,
+    });
+
+    const result = await probe.provider.translate(request(new AbortController().signal));
+
+    expect(result.isErr()).toBe(true);
+    if (result.isErr()) {
+      expect(result.error.code).toBe("VALIDATION_FAILED");
+    }
+  });
+
   it("returns CANCELLED for an aborted signal without a request", async () => {
     const stub = await startStreamingStub({ pieces: ['{"translation":"jelas"}'] });
     const probe = createStreamingProbeProvider({
@@ -153,6 +210,60 @@ describe("streaming probe provider", () => {
     }
     expect(stub.requests()).toBe(0);
     expect(probe.measurements[0]?.status).toBe("cancelled");
+  });
+
+  it("cancels a stream that is still open and records one measurement", async () => {
+    const stub = await startStreamingStub({
+      pieces: ['{"transla'],
+      neverComplete: true,
+    });
+    const probe = createStreamingProbeProvider({
+      armId: "terra-stream",
+      apiKey: "probe-credential",
+      modelId: "gpt-6.1-terra",
+      baseURL: stub.baseURL,
+    });
+    const controller = new AbortController();
+    const pending = probe.provider.translate(request(controller.signal));
+    await delay(250);
+    controller.abort();
+
+    const result = await pending;
+
+    expect(result.isErr()).toBe(true);
+    if (result.isErr()) {
+      expect(result.error.code).toBe("CANCELLED");
+    }
+    expect(probe.measurements).toHaveLength(1);
+    expect(probe.measurements[0]?.status).toBe("cancelled");
+  });
+
+  it("never follows a redirect away from the pinned destination", async () => {
+    const target = await startStreamingStub({ pieces: ['{"translation":"jelas"}'] });
+    const redirect = await startRedirectStub(`${target.baseURL}/chat/completions`);
+    const probe = createStreamingProbeProvider({
+      armId: "terra-stream",
+      apiKey: "probe-credential",
+      modelId: "gpt-6.1-terra",
+      baseURL: redirect.baseURL,
+    });
+
+    const result = await probe.provider.translate(request(new AbortController().signal));
+
+    expect(result.isErr()).toBe(true);
+    expect(redirect.requests()).toBe(1);
+    expect(target.requests()).toBe(0);
+    expect(probe.measurements[0]?.status).toBe("failed");
+  });
+});
+
+describe("tracing refusal", () => {
+  it("names every tracing variable that is set", () => {
+    expect(tracingEnvironmentRefusal({})).toBeUndefined();
+    expect(tracingEnvironmentRefusal({ LANGCHAIN_TRACING: "true" })).toContain("LANGCHAIN_TRACING");
+    expect(tracingEnvironmentRefusal({ LANGSMITH_TRACING_V2: "true" })).toContain(
+      "LANGSMITH_TRACING_V2",
+    );
   });
 });
 
