@@ -44,7 +44,7 @@ No production module changes. No new dependency.
 - `ASSISTANCE_LEDGER_LIMITS` equals `{ maxAttempts: 4, maxCostUsd: 2 }`.
 - `ASSISTANCE_LEDGER_PATHS.ledger` ends with `state/assistance-attempts.json` and `.lock` ends with `state/assistance-attempts.lock`.
 - With a temporary ledger seeded with one completed attempt at `reservedCostUsd: 0.269696`, `reserveAttempt` accepts an attempt of `0.231168` (cumulative `0.500864`), and refuses an attempt of `1.8` (cumulative above `2`).
-- With three seeded attempts, a fourth reservation is refused by the attempt ceiling.
+- With three seeded attempts, a fourth reservation is accepted; with four seeded attempts, a fifth is refused by the attempt ceiling.
 
 - [ ] **Step 2: Run it and verify it fails**
 

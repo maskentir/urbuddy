@@ -1,6 +1,7 @@
 # Assistance latency probe
 
-Date: 2026-12-05. Status: design accepted, not implemented.
+Date: 2026-12-05. Status: design accepted, implemented in
+[PR #41](https://github.com/maskentir/urbuddy/pull/41).
 
 ## Context
 
@@ -98,7 +99,9 @@ Pure functions, unit-tested:
   `ceil(24 x (16000 + 2048) / 4)` input tokens and `24 x 1024` output tokens
   at USD 1.00 / 5.00 per million = **USD 0.231168**. Cumulative reserved
   estimate after this attempt: USD 0.500864.
-- **Scope string:** `mode=latency-probe;arms=...;cases=...;corpus=<sha>;rubric=<sha>;prompts=<sha>;maxRequests=24;maxInputBytes=16000;maxOutputTokens=1024;estimatedCostUsd=0.231168`.
+- **Scope string:** `mode=latency-probe;arms=...;models=...;cases=...;corpus=<sha>;rubric=<sha>;prompts=<sha>;maxRequests=24;maxInputBytes=16000;maxOutputTokens=1024;estimatedCostUsd=0.231168`.
+  The scope binds the arm labels and their models, so remapping an arm to a
+  different model invalidates the authorization.
   The authorization scope must match exactly, as in the qualification runner.
 
 ### Streaming probe provider (`lab/audio-slice/qualification/latency-provider.ts`)
@@ -155,7 +158,10 @@ attempt 1's numbers.
 
 - No production module changes; the probe lives under `lab/`.
 - Egress only to `https://api.openai.com/v1/chat/completions`, through the
-  destination pin, with `redirect: "error"`.
+  destination pin, with `redirect: "error"`. The probe refuses to run when any
+  tracing environment variable (`LANGCHAIN_TRACING`, `LANGCHAIN_TRACING_V2`,
+  `LANGSMITH_TRACING`, `LANGSMITH_TRACING_V2`) is set, because tracing would
+  send request payloads to a tracing service.
 - Payload is the frozen synthetic corpus and the frozen prompts: no audio, no
   Muse session, no private data.
 - The ledger reserves before the first request; a reused authorization, a held
@@ -174,8 +180,8 @@ attempt 1's numbers.
    reports deterministic time-to-first-token and total latency per arm.
 3. The runner refuses every unauthorized path with no provider request.
 4. The ledger reconciliation test proves the ceiling: with attempt 1
-   installed, a fourth attempt is refused and the cumulative estimate cannot
-   exceed USD 2.00.
+   installed, attempts 2, 3, and 4 are accepted, a fifth is refused, and the
+   cumulative reserved estimate cannot exceed USD 2.00.
 5. One authorized run produces `results.json` and `summary.md` with per-arm
    median, nearest-rank p95, and maximum for time-to-first-token and total
    latency.
