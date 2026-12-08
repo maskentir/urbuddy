@@ -6,11 +6,7 @@ import { z } from "zod";
 
 import type { TranslationProvider } from "../../../src/modules/language/translation.js";
 
-import {
-  loadAssistanceInputs,
-  type AssistancePrompts,
-  type ScenarioCase,
-} from "./assistance-corpus.js";
+import type { AssistancePrompts, ScenarioCase } from "./assistance-corpus.js";
 import {
   invokeAssistance,
   PINNED_LANGUAGES,
@@ -22,7 +18,6 @@ export interface RecordedAnswer {
   readonly caseId: string;
   readonly armId: string;
   readonly totalMs: number;
-  readonly ttftMs?: number;
   readonly translation: string;
 }
 
@@ -42,10 +37,23 @@ function sessionIdOf(
   }
 }
 
-export function createRecordedLatencyProvider(answers: readonly RecordedAnswer[]): {
-  readonly provider: TranslationProvider;
-  readonly requests: () => number;
-} {
+/**
+ * [correctness] `totalMs` is a recorded case-time latency. The replay provider
+ * waits `totalMs * timeScale` in wall time, so the fixed 3 s production slot
+ * deadline compares against the recorded latency in case time: an answer is
+ * shown exactly when `totalMs` is below the replayed deadline.
+ */
+export function createRecordedLatencyProvider(
+  answers: readonly RecordedAnswer[],
+  timeScale = 1,
+): { readonly provider: TranslationProvider; readonly requests: () => number } {
+  const seen = new Set<string>();
+  for (const answer of answers) {
+    if (seen.has(answer.caseId)) {
+      throw new Error(`duplicate recorded answer for case ${answer.caseId}`);
+    }
+    seen.add(answer.caseId);
+  }
   let requests = 0;
   const provider: TranslationProvider = {
     providerId: "recorded",
@@ -66,7 +74,7 @@ export function createRecordedLatencyProvider(answers: readonly RecordedAnswer[]
         );
       }
       try {
-        await delay(answer.totalMs, undefined, { signal: request.signal });
+        await delay(answer.totalMs * timeScale, undefined, { signal: request.signal });
       } catch {
         return err(appError("CANCELLED", "replay cancelled"));
       }
@@ -76,28 +84,32 @@ export function createRecordedLatencyProvider(answers: readonly RecordedAnswer[]
   return { provider, requests: () => requests };
 }
 
-export async function replayAtDeadline(input: {
+export interface ReplayInput {
   readonly entry: ScenarioCase;
   readonly answer: RecordedAnswer;
   readonly deadlineMs: number;
+  readonly prompts: AssistancePrompts;
   readonly signal: AbortSignal;
-}): Promise<{ readonly record: ScenarioRecord; readonly requests: number }> {
-  const { prompts } = loadAssistanceInputs();
-  const recorded = createRecordedLatencyProvider([input.answer]);
+}
+
+export interface ReplayResult {
+  readonly record: ScenarioRecord;
+  readonly requests: number;
+  readonly deadlineMs: number;
+  readonly timeScale: number;
+}
+
+export async function replayAtDeadline(input: ReplayInput): Promise<ReplayResult> {
+  const timeScale = 3_000 / input.deadlineMs;
+  const recorded = createRecordedLatencyProvider([input.answer], timeScale);
   const invoke = (capability: AssistanceCapability, request: unknown, callSignal: AbortSignal) =>
-    invokeAssistance(
-      recorded.provider,
-      prompts.value as AssistancePrompts,
-      capability,
-      request,
-      callSignal,
-    );
+    invokeAssistance(recorded.provider, input.prompts, capability, request, callSignal);
   const record = await runScenario(
     input.entry,
     PINNED_LANGUAGES.targetLanguage,
     invoke,
     input.signal,
-    3_000 / input.deadlineMs,
+    timeScale,
   );
-  return { record, requests: recorded.requests() };
+  return { record, requests: recorded.requests(), deadlineMs: input.deadlineMs, timeScale };
 }

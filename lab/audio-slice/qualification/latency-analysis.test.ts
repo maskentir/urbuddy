@@ -1,5 +1,5 @@
 import { ok } from "neverthrow";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import type { TranslationProvider } from "../../../src/modules/language/translation.js";
 
@@ -32,7 +32,30 @@ const fixtureProvider: TranslationProvider = {
   },
 };
 
-const answer = (totalMs: number, translation: string): RecordedAnswer => ({
+const invokeFixture = (capability: AssistanceCapability, request: unknown, signal: AbortSignal) =>
+  invokeAssistance(
+    fixtureProvider,
+    prompts.value as AssistancePrompts,
+    capability,
+    request,
+    signal,
+  );
+
+let translation = "";
+
+beforeAll(async () => {
+  const baseline = await runScenario(
+    entry,
+    PINNED_LANGUAGES.targetLanguage,
+    invokeFixture,
+    new AbortController().signal,
+  );
+  expect(baseline.answer.accepted).toBe(true);
+  translation = baseline.invocation?.raw ?? "";
+  expect(translation).not.toBe("");
+}, 90_000);
+
+const answer = (totalMs: number): RecordedAnswer => ({
   caseId: entry.id,
   armId: "fixture",
   totalMs,
@@ -40,64 +63,37 @@ const answer = (totalMs: number, translation: string): RecordedAnswer => ({
 });
 
 describe("recorded latency replay", () => {
-  it("shows an answer that arrives inside the deadline and reports case time", async () => {
-    const baseline = await runScenario(
-      entry,
-      PINNED_LANGUAGES.targetLanguage,
-      (capability: AssistanceCapability, request: unknown, signal: AbortSignal) =>
-        invokeAssistance(
-          fixtureProvider,
-          prompts.value as AssistancePrompts,
-          capability,
-          request,
-          signal,
-        ),
-      new AbortController().signal,
-    );
-    expect(baseline.answer.accepted).toBe(true);
-    const translation = baseline.invocation?.raw;
-    expect(translation).toBeTypeOf("string");
-
+  it("shows a 6 s answer at an 8 s deadline and reports case time", async () => {
     const replay = await replayAtDeadline({
       entry,
-      answer: answer(500, translation ?? ""),
-      deadlineMs: 6_000,
+      answer: answer(6_000),
+      deadlineMs: 8_000,
+      prompts: prompts.value as AssistancePrompts,
       signal: new AbortController().signal,
     });
 
     expect(replay.requests).toBe(1);
+    expect(replay.deadlineMs).toBe(8_000);
+    expect(replay.timeScale).toBeCloseTo(0.375, 6);
     expect(replay.record.product.status).toBe("ready");
-    expect(replay.record.product.publishedAtMs).toBeGreaterThanOrEqual(400);
-    expect(replay.record.product.publishedAtMs).toBeLessThanOrEqual(2_500);
+    expect(replay.record.product.publishedAtMs).toBeGreaterThanOrEqual(5_500);
+    expect(replay.record.product.publishedAtMs).toBeLessThanOrEqual(7_500);
     expect(replay.record.invocation?.status).toBe("completed");
   }, 90_000);
 
-  it("times out an answer that arrives after the deadline", async () => {
-    const baseline = await runScenario(
-      entry,
-      PINNED_LANGUAGES.targetLanguage,
-      (capability: AssistanceCapability, request: unknown, signal: AbortSignal) =>
-        invokeAssistance(
-          fixtureProvider,
-          prompts.value as AssistancePrompts,
-          capability,
-          request,
-          signal,
-        ),
-      new AbortController().signal,
-    );
-
+  it("times out the same 6 s answer at a 5 s deadline", async () => {
     const replay = await replayAtDeadline({
       entry,
-      answer: answer(5_000, baseline.invocation?.raw ?? ""),
-      deadlineMs: 3_000,
+      answer: answer(6_000),
+      deadlineMs: 5_000,
+      prompts: prompts.value as AssistancePrompts,
       signal: new AbortController().signal,
     });
 
     expect(replay.requests).toBe(1);
+    expect(replay.timeScale).toBeCloseTo(0.6, 6);
     expect(replay.record.product.status).toBe("unavailable");
     expect(replay.record.product.reason).toMatch(/timed out/u);
     expect(replay.record.invocation?.status).toBe("completed");
-    expect(replay.record.invocation?.latencyMs).toBeGreaterThanOrEqual(5_000);
   }, 90_000);
 });
