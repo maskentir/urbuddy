@@ -1,6 +1,4 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -24,6 +22,7 @@ import {
   type AssistanceRubric,
   type ScenarioCase,
 } from "./assistance-corpus.js";
+import { ASSISTANCE_LEDGER_LIMITS, ASSISTANCE_LEDGER_PATHS } from "./assistance-ledger-policy.js";
 import { reserveAttempt } from "./assistance-ledger.js";
 import {
   automatedFindings,
@@ -40,6 +39,7 @@ import {
   type SentRequest,
 } from "./assistance-operation.js";
 import { runScenario, type ScenarioRecord } from "./assistance-scenario.js";
+import { startAssistanceStub } from "./assistance-stub.js";
 import {
   createBudgetedProvider,
   estimateCostUsd,
@@ -61,11 +61,6 @@ and never leaves the machine.`;
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const RESULTS_DIR = join(here, "..", "..", "..", "evaluation", "assistance", "results");
-const LEDGER_PATHS = {
-  ledger: join(here, "state", "assistance-attempts.json"),
-  lock: join(here, "state", "assistance-attempts.lock"),
-};
-const LEDGER_LIMITS = { maxAttempts: 2, maxCostUsd: 0.6 };
 const MAX_REQUESTS_CEILING = 32;
 const MAX_INPUT_BYTES_CEILING = 16_000;
 const MAX_OUTPUT_TOKENS = 1_024;
@@ -166,89 +161,6 @@ process.stdout.write(
     `no audio, no Muse, no private data; provider retention is not contractually verified\n` +
     `  required authorization scope: ${requiredScope}\n`,
 );
-
-function respondJson(response: ServerResponse, content: unknown): void {
-  response.writeHead(200, { "content-type": "application/json" });
-  response.end(
-    JSON.stringify({
-      id: "assistance-dry-run",
-      object: "chat.completion",
-      model,
-      choices: [
-        {
-          index: 0,
-          finish_reason: "stop",
-          message: { role: "assistant", content: JSON.stringify(content) },
-        },
-      ],
-      usage: { prompt_tokens: 0, completion_tokens: 0 },
-    }),
-  );
-}
-
-type Row = { id: string; revision: number; text: string };
-function stubAnswer(system: string, request: Record<string, unknown>): unknown {
-  const evidence = (request["evidence"] ?? []) as Row[];
-  const cite = (row: Row | undefined) =>
-    row === undefined ? [] : [{ id: row.id, revision: row.revision }];
-  const echo = (keys: readonly string[]) =>
-    Object.fromEntries(keys.map((key) => [key, request[key]]));
-  if (system.includes("· catch-up.")) {
-    const last = evidence.at(-1);
-    return {
-      ...echo(["sessionId", "generation", "targetLanguage", "anchor", "cutoff", "partial"]),
-      claims: (["changes", "state", "open"] as const).map((section) => ({
-        section,
-        text: `[fixture] ${section}`,
-        citations: cite(last),
-      })),
-    };
-  }
-  const selected = request["selected"] as { id: string };
-  const source = evidence.find((row) => row.id === selected.id);
-  if (system.includes("· understand.")) {
-    return {
-      ...echo(["sessionId", "generation", "selected", "cutoff", "targetLanguage"]),
-      quote: (source?.text ?? "").split(" ").slice(0, 3).join(" "),
-      claims: [{ kind: "stated", text: "[fixture] penjelasan", citations: cite(source) }],
-    };
-  }
-  return {
-    ...echo(["sessionId", "generation", "selected", "cutoff"]),
-    outcome: request["uncertain"] === true ? "clarification" : "grounded",
-    reply: "[fixture] Only after the staging check passes.",
-    explanation: "[fixture] penjelasan balasan",
-    citations: cite(source),
-  };
-}
-
-async function startLoopback(delayMs: number) {
-  const server = createServer((request: IncomingMessage, response: ServerResponse) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
-        messages: { role: string; content: string }[];
-      };
-      const system =
-        body.messages.find((entry) => entry.role === "system" || entry.role === "developer")
-          ?.content ?? "";
-      const user = JSON.parse(
-        body.messages.find((entry) => entry.role === "user")?.content ?? "{}",
-      ) as Record<string, unknown>;
-      const content = system.startsWith("Urbuddy assistance v1")
-        ? { translation: JSON.stringify(stubAnswer(system, user)) }
-        : { translation: `[fixture] ${String(user["source"] ?? "")}` };
-      setTimeout(() => respondJson(response, content), delayMs).unref();
-    });
-  });
-  server.listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
-  return {
-    endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
-    close: () => new Promise((resolve) => server.close(resolve)),
-  };
-}
 
 async function translateCase(
   provider: TranslationProvider,
@@ -471,7 +383,11 @@ if (values["dry-run"] === true) {
   process.stdout.write("\ndry run: loopback endpoint, no credential, no egress\n");
   const profiles: Record<string, unknown> = {};
   for (const profile of LATENCY_PROFILES) {
-    const loopback = await startLoopback(profile.delayMs);
+    const loopback = await startAssistanceStub({
+      model,
+      streaming: false,
+      delayMs: profile.delayMs,
+    });
     try {
       const execution = await execute(
         prepare({ URBUDDY_TRANSLATE_ENDPOINT: loopback.endpoint }),
@@ -535,11 +451,11 @@ for (const name of LANGUAGE_ENVIRONMENT_OVERRIDES)
   if (environment.value[name] !== undefined)
     fail(`${name} must be unset: the run pins ${JSON.stringify(PINNED_LANGUAGES)}.`);
 const prepared = prepare(environment.value);
-const reservation = reserveAttempt(LEDGER_PATHS, {
+const reservation = reserveAttempt(ASSISTANCE_LEDGER_PATHS, {
   authorization: values.authorization,
   scope: requiredScope,
   costUsd: estimatedCostUsd,
-  limits: LEDGER_LIMITS,
+  limits: ASSISTANCE_LEDGER_LIMITS,
 });
 if (!reservation.reserved)
   fail(`the assistance ledger refuses this attempt: ${reservation.detail}`);
