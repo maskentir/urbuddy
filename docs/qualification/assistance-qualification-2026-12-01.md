@@ -126,8 +126,11 @@ The runner refuses before any provider request in each of these cases:
   credential is missing. This is checked before the ledger, so it consumes
   nothing.
 - **Ledger.** `lab/audio-slice/qualification/state/assistance-attempts.json`
-  (ignored by git) allows at most 2 attempts and a cumulative estimate of
-  USD 0.60. The attempt and its estimated cost are reserved durably before
+  (ignored by git) allowed at most 2 attempts and a cumulative estimate of
+  USD 0.60 at the time of this attempt. The owner raised the ceiling to 4
+  attempts and USD 2.00 on 2026-12-05; see
+  [`docs/specs/2026-12-05-assistance-latency-probe.md`](../specs/2026-12-05-assistance-latency-probe.md).
+  The attempt and its estimated cost are reserved durably before
   the first outbound request: the runner takes an exclusive lock
   (`assistance-attempts.lock`), checks the ledger, and writes a `reserved`
   entry through an fsynced temporary file and a rename. It refuses:
