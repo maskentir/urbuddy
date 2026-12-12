@@ -264,9 +264,12 @@ reported processing any audio. The report confirms processing progress only.
 In a live capture session, S stops audio and lets pending transcription and
 translation finish before opening review. Q stops an active session or exits
 completed review. Ctrl-C cancels.
-History and diagnostics stay available in completed review. In live-session
-History after capture ends, press /, type a phrase, and press Enter. Search
-opens the latest match in a final source caption or committed translation.
+History and diagnostics stay available in completed review. After a live
+session, D opens a scrollable diagnostics view. Page Up and Page Down move
+through the details. D or Esc returns to the previous view and caption.
+In live-session History after capture ends, press /, type a phrase, and
+press Enter. Search opens the latest match in a final source caption or
+committed translation.
 The Match heading shows your position in the results, newest first.
 Press N for older matches or P for newer matches. Both directions wrap at
 the ends of the results. Press / again to start a fresh phrase. Esc cancels

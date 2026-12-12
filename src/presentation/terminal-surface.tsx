@@ -75,6 +75,7 @@ export interface TerminalState {
   readonly selectedId: string | undefined;
   readonly original: boolean;
   readonly diagnostics: boolean;
+  readonly reviewDiagnostics?: boolean;
   readonly expired: boolean;
   readonly notices: readonly Disclosure[];
   readonly translation: TerminalTranslation | undefined;
@@ -181,6 +182,11 @@ function sessionCounters(snapshot: CaptionSnapshot, compact: boolean): string[] 
   if (snapshot.dropped > 0) {
     counters.push(`${snapshot.dropped} expired`);
   }
+  return [...counters, ...translationCounters(snapshot, compact)];
+}
+
+function translationCounters(snapshot: CaptionSnapshot, compact: boolean): string[] {
+  const counters: string[] = [];
   const failed = snapshot.rows.filter((row) => row.translation.state === "failed").length;
   if (failed > 0) {
     counters.push(`${failed} ${compact ? "failed" : "failed translation"}`);
@@ -415,6 +421,15 @@ function sessionDetails(snapshot: CaptionSnapshot): string[] {
   ];
 }
 
+function planReviewDiagnostics(snapshot: CaptionSnapshot, width: number) {
+  const text = [
+    `${snapshot.gaps} source gaps · ${snapshot.dropped} history rows expired`,
+    ...translationCounters(snapshot, false),
+    ...sessionDetails(snapshot),
+  ].join("\n");
+  return { text, lineCount: inkRows(text, width) };
+}
+
 function planLayout(
   state: TerminalState,
   viewport: Viewport,
@@ -521,6 +536,8 @@ function planLayout(
     width,
     rows,
     emptyLiveSession,
+    reviewDiagnostics:
+      state.reviewDiagnostics === true ? planReviewDiagnostics(snapshot, width) : undefined,
     brand,
     status,
     stacked,
@@ -1166,6 +1183,43 @@ function searchAction(input: string, key: Key): TerminalAction | undefined {
   return undefined;
 }
 
+function ReviewDiagnostics({
+  text,
+  lineCount,
+  width,
+  rows,
+}: {
+  readonly text: string;
+  readonly lineCount: number;
+  readonly width: number;
+  readonly rows: number;
+}): JSX.Element {
+  const [offset, setOffset] = useState(0);
+  return (
+    <Box width="100%" alignItems="center" flexDirection="column">
+      <Box width={width} flexDirection="column">
+        <Text color={CYAN}>Completed Review · Diagnostics</Text>
+        <ScrollViewport
+          columns={width}
+          rows={rows - 3}
+          lineCount={lineCount}
+          offset={offset}
+          setOffset={setOffset}
+        >
+          <Text wrap="wrap">{text}</Text>
+        </ScrollViewport>
+        <KeyboardHints
+          hints={[
+            ["PgUp/PgDn", "page"],
+            ["D/Esc", "back"],
+            ["q", "exit"],
+          ]}
+        />
+      </Box>
+    </Box>
+  );
+}
+
 function TerminalApp({
   state,
   layout,
@@ -1178,7 +1232,8 @@ function TerminalApp({
   readonly columns: number;
 }): JSX.Element {
   const { isRawModeSupported } = useStdin();
-  const searchable = layout !== undefined && canSearchHistory(state);
+  const reviewingDiagnostics = state.reviewDiagnostics === true;
+  const searchable = layout !== undefined && !reviewingDiagnostics && canSearchHistory(state);
   const search =
     searchable && state.historySearch?.status !== "ready" ? state.historySearch : undefined;
   usePaste((text) => onAction({ type: "history-search-input", text }), {
@@ -1188,6 +1243,11 @@ function TerminalApp({
     (input, key) => {
       const action = search === undefined ? terminalAction(input, key) : searchAction(input, key);
       if (action === undefined) return;
+      if (reviewingDiagnostics) {
+        if (action === "live" || action === "diagnostics") onAction("diagnostics");
+        else if (action === "stop" || action === "cancel") onAction(action);
+        return;
+      }
       if (action === "finish" && (layout === undefined || state.liveCapture !== true)) return;
       if (
         (action === "first-caption" || action === "last-caption") &&
@@ -1211,6 +1271,11 @@ function TerminalApp({
       <Text wrap="truncate-end">
         {columns >= 22 ? "Terminal too small · q" : "q exit · Resize"}
       </Text>
+    );
+  }
+  if (layout.reviewDiagnostics !== undefined) {
+    return (
+      <ReviewDiagnostics {...layout.reviewDiagnostics} width={layout.width} rows={layout.rows} />
     );
   }
   if (search !== undefined) {
